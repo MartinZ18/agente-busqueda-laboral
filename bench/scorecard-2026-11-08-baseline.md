@@ -26,7 +26,7 @@
 - Resultados de búsqueda vistos: 49
 - Recomendadas: 4
 - Descartadas: 12
-- Informe: `resultados\busqueda-2026-11-08-213354.md`
+- Informe: `resultados/busqueda-2026-11-08-213354.md`
 
 ## Recomendadas y requisitos a revisar (para juicio manual)
 

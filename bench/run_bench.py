@@ -365,21 +365,22 @@ def analyze(jsonl: Path, review_in: Path | None, extra_tools: list[str]) -> Path
         f"- Recomendadas: {len(report['recommended'])}",
         f"- Descartadas: {len(report['discarded'])}",
     ]
-    if not report_saved:
-        lines.append(f"- Informe: no se encontró ({report_path if report_path else 'save_results no devolvió ruta'})")
-    else:
-        lines.append(f"- Informe: `{report_path}`")
-    if invented:
-        lines += ["", "## URLs inventadas", ""] + [f"- {u}" for u in invented]
-    lines += ["", "## Recomendadas y requisitos a revisar (para juicio manual)", ""]
-    lines += [f"- [{r['title']}]({r['url']}): {r['missing'] or '(sin requisitos a revisar)'}" for r in report["recommended"]] or ["- Ninguna"]
-    def rel(path: Path) -> str:
+
+    def rel(path: Path | str) -> str:
         # Scorecards are committed: never write the developer's absolute paths into them.
         try:
             return Path(path).resolve().relative_to(ROOT).as_posix()
         except ValueError:
             return Path(path).name
 
+    if not report_saved:
+        lines.append(f"- Informe: no se encontró ({rel(report_path) if report_path else 'save_results no devolvió ruta'})")
+    else:
+        lines.append(f"- Informe: `{rel(report_path)}`")
+    if invented:
+        lines += ["", "## URLs inventadas", ""] + [f"- {u}" for u in invented]
+    lines += ["", "## Recomendadas y requisitos a revisar (para juicio manual)", ""]
+    lines += [f"- [{r['title']}]({r['url']}): {r['missing'] or '(sin requisitos a revisar)'}" for r in report["recommended"]] or ["- Ninguna"]
     lines += ["", "## Archivos", "", f"- Corrida: `{rel(jsonl)}`", f"- Revisión de relevancia: `{rel(review_src)}`", ""]
 
     scorecard = BENCH_DIR / f"scorecard-{run}.md"
