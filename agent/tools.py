@@ -10,6 +10,7 @@ import ipaddress
 import json
 import re
 import socket
+import unicodedata
 from dataclasses import dataclass, field
 from html import unescape
 from typing import Any, Callable
@@ -24,6 +25,18 @@ MAX_RESULTS = 10
 MAX_POSTING_CHARS = 6_000
 SOURCES = ("himalayas", "getonboard", "jobicy", "remoteok")
 MAX_LISTED_COUNTRIES = 6
+GETONBOARD_MAX_PER_PAGE = 100
+OVERFETCH = 3  # request more than `limit` when results are filtered client-side
+
+# Words that say nothing about the role, so they never pick a tag or satisfy the title filter.
+SENIORITY_WORDS = frozenset(
+    {"junior", "jr", "senior", "sr", "ssr", "semi", "semisenior", "trainee", "pasante", "intern", "internship",
+     "lead", "entry", "level", "new", "grad", "remote", "remoto", "de", "en", "the", "and", "y", "for", "a"}
+)
+# Role nouns are weak signals: used only when the query has nothing more specific
+# (for example "junior developer"), and then any of their synonyms in the title counts.
+GENERIC_ROLE_WORDS = frozenset({"developer", "dev", "engineer", "programmer", "software", "desarrollador", "programador"})
+GENERIC_ROLE_SYNONYMS = ("developer", "dev", "engineer", "programmer", "software", "desarrollador", "programador")
 
 _FUNCTION_SPECS: list[dict[str, Any]] = [
     {
@@ -49,7 +62,7 @@ _FUNCTION_SPECS: list[dict[str, Any]] = [
                         "type": "string",
                         "description": (
                             "País del candidato en inglés, por ejemplo 'Argentina'. "
-                            "himalayas y jobicy lo usan para devolver solo ofertas abiertas a ese país."
+                            "himalayas, jobicy y getonboard lo usan para devolver solo ofertas abiertas a ese país."
                         ),
                     },
                     "limit": {"type": "integer", "minimum": 1, "maximum": MAX_RESULTS},
@@ -145,6 +158,41 @@ def _summarize_countries(countries: list[str], candidate_country: str) -> str:
     return summary
 
 
+def _query_keywords(query: str) -> tuple[list[str], list[str]]:
+    """Return (tag candidates, title-filter terms) for a free-text query.
+
+    Seniority/filler words are dropped. Specific words ("python", "backend") win; if only
+    generic role nouns remain ("junior developer"), the first one is the tag and any synonym counts.
+    """
+    words = [w for w in re.findall(r"[a-z0-9+#.-]+", query.lower()) if w not in SENIORITY_WORDS]
+    specific = [w for w in words if w not in GENERIC_ROLE_WORDS]
+    if specific:
+        return specific, specific
+    if words:
+        return [words[0]], list(GENERIC_ROLE_SYNONYMS)
+    return [], []
+
+
+def _matches_terms(text: str, terms: list[str]) -> bool:
+    """True when no filter applies or at least one term appears in the text."""
+    text = text.lower()
+    return not terms or any(t in text for t in terms)
+
+
+def _norm(text: str) -> str:
+    """Lowercase and strip accents so 'Perú' == 'peru'."""
+    return "".join(c for c in unicodedata.normalize("NFKD", text.lower()) if not unicodedata.combining(c)).strip()
+
+
+def _getonboard_open_to(attrs: dict[str, Any], country: str) -> bool:
+    """Fully remote jobs are open to everyone. Any other modality (remote_local lists
+    countries=['Remote'] without naming where) must name the candidate country."""
+    if attrs.get("remote_modality") == "fully_remote":
+        return True
+    wanted = _norm(country)
+    return any(_norm(c) == wanted for c in attrs.get("countries") or [])
+
+
 def _assert_public_url(url: str) -> None:
     """Refuse non-http(s) URLs and hosts that resolve to private networks."""
     parsed = urlparse(url)
@@ -171,7 +219,7 @@ class Toolbox:
         if source == "himalayas":
             jobs = self._himalayas(query, limit, country)
         elif source == "getonboard":
-            jobs = self._getonboard(query, limit)
+            jobs = self._getonboard(query, limit, country)
         elif source == "jobicy":
             jobs = self._jobicy(query, limit, country)
         elif source == "remoteok":
@@ -184,16 +232,22 @@ class Toolbox:
     def _get_json(self, url: str, params: dict[str, Any] | None = None) -> Any:
         resp = self.http_get(url, params=params, headers={"User-Agent": USER_AGENT}, timeout=HTTP_TIMEOUT)
         resp.raise_for_status()
+        resp.encoding = "utf-8"  # requests guesses latin-1 for some JSON bodies and garbles accents
         return resp.json()
 
-    def _getonboard(self, query: str, limit: int) -> list[dict[str, Any]]:
+    def _getonboard(self, query: str, limit: int, country: str = "") -> list[dict[str, Any]]:
+        per_page = min(limit * OVERFETCH, GETONBOARD_MAX_PER_PAGE) if country else limit
         data = self._get_json(
             "https://www.getonbrd.com/api/v0/search/jobs",
-            {"query": query, "per_page": limit, "expand": '["company"]'},
+            {"query": query, "per_page": per_page, "expand": '["company"]'},
         )
         out = []
-        for item in data.get("data", [])[:limit]:
+        for item in data.get("data", []):
+            if len(out) >= limit:
+                break
             a = item["attributes"]
+            if country and not _getonboard_open_to(a, country):
+                continue
             url = item.get("links", {}).get("public_url", "")
             company = (a.get("company") or {}).get("data", {}).get("attributes", {}).get("name", "")
             body = "\n\n".join(
@@ -221,42 +275,71 @@ class Toolbox:
             params["country"] = country
         data = self._get_json("https://himalayas.app/jobs/api/search", params)
         out = []
-        for j in data.get("jobs", [])[:limit]:
-            url = j.get("guid", "")
-            allowed = _summarize_countries(j.get("locationRestrictions") or [], country)
-            salary = (
-                f"{j.get('minSalary')}-{j.get('maxSalary')} {j.get('currency') or ''} ({j.get('salaryPeriod') or ''})"
-                if j.get("minSalary")
-                else None
-            )
-            self.postings[url] = (
-                f"{j.get('title')} - {j.get('companyName')}\n"
-                f"Países aceptados: {allowed}\nSeniority: {', '.join(j.get('seniority') or []) or 'no especificado'}\n"
-                f"Salario: {salary or 'no especificado'}\n\n{_clean_html(j.get('description', ''))}"
-            )
-            out.append(
-                {
-                    "title": j.get("title"),
-                    "company": j.get("companyName"),
-                    "location": allowed,
-                    "remote": "remote",
-                    "seniority": ", ".join(j.get("seniority") or []) or None,
-                    "salary_usd": salary,
-                    "url": url,
-                }
-            )
-        return out
+        return [self._himalayas_item(j, country) for j in data.get("jobs", [])[:limit]]
+
+    def _himalayas_item(self, j: dict[str, Any], country: str) -> dict[str, Any]:
+        """Store the readable posting text for a himalayas job and return its search-result dict."""
+        url = j.get("guid", "")
+        allowed = _summarize_countries(j.get("locationRestrictions") or [], country)
+        salary = (
+            f"{j.get('minSalary')}-{j.get('maxSalary')} {j.get('currency') or ''} ({j.get('salaryPeriod') or ''})"
+            if j.get("minSalary")
+            else None
+        )
+        self.postings[url] = (
+            f"{j.get('title')} - {j.get('companyName')}\n"
+            f"Países aceptados: {allowed}\nSeniority: {', '.join(j.get('seniority') or []) or 'no especificado'}\n"
+            f"Salario: {salary or 'no especificado'}\n\n{_clean_html(j.get('description', ''))}"
+        )
+        return {
+            "title": j.get("title"),
+            "company": j.get("companyName"),
+            "location": allowed,
+            "remote": "remote",
+            "seniority": ", ".join(j.get("seniority") or []) or None,
+            "salary_usd": salary,
+            "url": url,
+        }
+
+    def _resolve_himalayas(self, url: str) -> str | None:
+        """Himalayas job pages answer 403 to scripts, so find the job through its JSON API.
+
+        The URL slug carries the title and the company slug, which is enough for the search to find it.
+        Returns the canonical job URL (now in self.postings and self.seen_urls) or None.
+        """
+        parts = [p for p in urlparse(url).path.split("/") if p]
+        if len(parts) < 4 or parts[0] != "companies" or parts[2] != "jobs":
+            return None
+        company, slug = parts[1], parts[3]
+        target = f"https://himalayas.app/companies/{company}/jobs/{slug}"
+        slug_words = re.sub(r"[-_]+", " ", slug).strip()
+        company_words = re.sub(r"[-_]+", " ", company).strip()
+        for q in (f"{slug_words} {company_words}", slug_words):
+            data = self._get_json("https://himalayas.app/jobs/api/search", {"q": q})
+            for j in data.get("jobs", []):
+                guid = j.get("guid") or ""
+                if guid.rstrip("/") == target:
+                    self._himalayas_item(j, "")
+                    self.seen_urls.add(guid)
+                    return guid
+        return None
 
     def _jobicy(self, query: str, limit: int, country: str) -> list[dict[str, Any]]:
-        params: dict[str, Any] = {"count": limit}
-        words = query.lower().split()
-        if words:
-            params["tag"] = words[0]
+        tags, terms = _query_keywords(query)
+        params: dict[str, Any] = {"count": min(limit * OVERFETCH, 50)}
+        if tags:
+            params["tag"] = tags[0]
         if country:
             params["geo"] = country.lower().replace(" ", "-")
         data = self._get_json("https://jobicy.com/api/v2/remote-jobs", params)
         out = []
-        for j in data.get("jobs", [])[:limit]:
+        for j in data.get("jobs", []):
+            if len(out) >= limit:
+                break
+            industry = j.get("jobIndustry") or []
+            industry = " ".join(industry) if isinstance(industry, list) else str(industry)
+            if not _matches_terms(f"{unescape(j.get('jobTitle') or '')} {industry}", terms):
+                continue
             url = j.get("url", "")
             self.postings[url] = (
                 f"{j.get('jobTitle')} - {j.get('companyName')}\n"
@@ -277,13 +360,13 @@ class Toolbox:
         return out
 
     def _remoteok(self, query: str, limit: int) -> list[dict[str, Any]]:
-        tag = re.sub(r"[^a-z0-9-]", "", query.lower().split()[0]) if query.strip() else "dev"
-        data = self._get_json("https://remoteok.com/api", {"tag": tag})
-        words = [w for w in query.lower().split() if w]
+        tags, terms = _query_keywords(query)
+        tag = re.sub(r"[^a-z0-9-]", "", tags[0]) if tags else ""
+        data = self._get_json("https://remoteok.com/api", {"tag": tag or "dev"})
         out = []
         for j in data[1:]:  # first element is a legal notice
             haystack = f"{j.get('position', '')} {' '.join(j.get('tags') or [])}".lower()
-            if words and not all(w in haystack for w in words[1:]):
+            if not _matches_terms(haystack, terms):
                 continue
             url = j.get("url", "")
             self.postings[url] = (
@@ -308,6 +391,14 @@ class Toolbox:
     def read_posting(self, url: str) -> str:
         if url in self.postings:
             return self.postings[url][:MAX_POSTING_CHARS]
+        if (urlparse(url).hostname or "").lower() in ("himalayas.app", "www.himalayas.app"):
+            resolved = self._resolve_himalayas(url)
+            if resolved is None:
+                return (
+                    "No pude encontrar esa oferta de himalayas (la página directa no se puede leer y puede haber expirado). "
+                    "Hacé primero una búsqueda con source=himalayas y leé una URL del resultado."
+                )
+            return self.postings[resolved][:MAX_POSTING_CHARS]
         _assert_public_url(url)
         resp = self.http_get(url, headers={"User-Agent": USER_AGENT}, timeout=HTTP_TIMEOUT)
         resp.raise_for_status()
@@ -327,5 +418,7 @@ def run_tool(toolbox: Toolbox, name: str, args: dict[str, Any]) -> str:
     except (TypeError, ValueError) as exc:
         return f"Error en los parámetros: {exc}"
     except requests.RequestException as exc:
-        return f"Error de red al consultar la fuente: {exc.__class__.__name__}"
+        status = getattr(getattr(exc, "response", None), "status_code", None)
+        detail = f"La fuente respondió {status}" if status else exc.__class__.__name__
+        return f"Error de red al consultar la fuente: {detail}"
     return f"Herramienta no permitida: {name}"
