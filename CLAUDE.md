@@ -14,3 +14,4 @@ Never apply to jobs, send the CV, fill in forms or contact companies on the user
 - Agent rules live in `agent/prompts.py` (web app) and in the skills (Claude Code). Keep both in sync when changing a rule.
 - Re-run `python -m evals.run_evals --provider <provider>` after changing prompts or models.
 - Job sources must be public APIs or public listing pages allowed by the site's robots.txt, at low volume (one request per search, no pagination); do not scrape LinkedIn or sites that forbid it.
+- LinkedIn, Bumeran and ZonaJobs are never fetched by the server. In Claude Code mode only, `/buscar-empleo` may read them in the user's own open Chrome (Claude in Chrome), after explicit consent, and hand the text to `register_browser_posting` (allowlist `BROWSER_DOMAINS` in `agent/tools.py`). The Streamlit app has no browser and does not support this.

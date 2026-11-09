@@ -57,6 +57,8 @@ Si tenés la variable de entorno `ANTHROPIC_API_KEY` definida, Claude Code la us
 
 Los límites viven en el servidor, no en las instrucciones: no hay ninguna herramienta para postular, corta después de 20 búsquedas y lecturas por ronda, solo guarda el informe si cada URL recomendada salió de una búsqueda real, y rechaza una recomendada que tenga un requisito excluyente no cumplido (por ejemplo, inglés C1 con un perfil A2): esa oferta va a descartadas. Los requisitos dudosos sí se recomiendan, pero aparecen en el informe como "A revisar". Claude Code conserva sus otras herramientas (web, terminal), pero pide permiso antes de usarlas.
 
+**LinkedIn, Bumeran y ZonaJobs (opcional, solo Claude Code).** El servidor nunca hace scraping de esas webs. Si respondés que sí cuando `/buscar-empleo` te lo pregunta, Claude lee unas pocas ofertas en tu propio Chrome, con tu sesión ya iniciada (extensión Claude in Chrome), y las registra con `register_browser_posting`. Nunca escribe contraseñas ni postula. Sin un sí explícito no toca el navegador. La app web (Streamlit) no admite esto.
+
 El perfil (`profile.json`) es el mismo para la app web y para Claude Code.
 
 ## Uso de la app web

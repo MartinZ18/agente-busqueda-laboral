@@ -21,7 +21,7 @@ from dataclasses import dataclass, field
 from html import unescape
 from pathlib import Path
 from typing import Any, Callable
-from urllib.parse import urlparse, urlsplit
+from urllib.parse import parse_qs, urlparse, urlsplit
 
 import requests
 from bs4 import BeautifulSoup
@@ -504,6 +504,57 @@ def _tool_error(exc: Exception) -> str | None:
 
 
 # --------------------------------------------------------------------------
+# Postings read in the user's own browser (Claude Code mode only)
+# --------------------------------------------------------------------------
+# The server never fetches these sites: Claude in Chrome reads them in the user's session and hands the text over.
+BROWSER_DOMAINS = ("linkedin.com", "bumeran.com.ar", "zonajobs.com.ar")
+MIN_BROWSER_TEXT_CHARS = 200
+_LINKEDIN_VIEW_ID = re.compile(r"^/jobs/view/(?:[^/]*-)?(\d+)(?:/|$)")
+
+
+def canonical_browser_url(url: str) -> str:
+    """Canonical https URL of a posting on an allowed browser domain; raises ValueError with a user-facing reason.
+
+    Only exact hosts or subdomains of BROWSER_DOMAINS pass. LinkedIn jobs become https://www.linkedin.com/jobs/view/<id>/;
+    the other domains lose query and fragment.
+    """
+    if not isinstance(url, str) or not url.strip():
+        raise ValueError("Falta la URL de la oferta.")
+    url = url.strip()
+    if any(ch.isspace() or ch == "\\" or ord(ch) < 32 for ch in url):
+        raise ValueError("La URL tiene caracteres no válidos.")
+    try:
+        parts = urlsplit(url)
+        host = (parts.hostname or "").lower().rstrip(".")
+        port = parts.port
+    except ValueError:
+        raise ValueError("La URL no es válida.") from None
+    if parts.scheme != "https":
+        raise ValueError("Solo se aceptan URLs https.")
+    if parts.username is not None or parts.password is not None or "@" in parts.netloc:
+        raise ValueError("La URL no puede llevar usuario ni contraseña.")
+    if port not in (None, 443):
+        raise ValueError("La URL no puede usar un puerto distinto del estándar.")
+    domain = next((d for d in BROWSER_DOMAINS if host == d or host.endswith("." + d)), None)
+    if domain is None:
+        raise ValueError(f"Dominio no permitido. Solo se aceptan {', '.join(BROWSER_DOMAINS)} (y sus subdominios).")
+    if domain != "linkedin.com":
+        return f"https://{host}{parts.path}"
+    job_id = None
+    if match := _LINKEDIN_VIEW_ID.match(parts.path):
+        job_id = match.group(1)
+    elif parts.path.startswith(("/jobs/search", "/jobs/search-results", "/jobs/collections")):
+        ids = parse_qs(parts.query).get("currentJobId", [])
+        job_id = ids[0] if ids and ids[0].isdigit() else None
+    if job_id is None:
+        raise ValueError(
+            "No encuentro el id de la oferta de LinkedIn en esa URL. Abrí la oferta (/jobs/view/<id>) "
+            "o usá una URL con currentJobId, y volvé a registrarla."
+        )
+    return f"https://www.linkedin.com/jobs/view/{job_id}/"
+
+
+# --------------------------------------------------------------------------
 # History of postings already seen (resultados/historial.json)
 # --------------------------------------------------------------------------
 _history_lock = threading.Lock()
@@ -604,6 +655,28 @@ class Toolbox:
     def _store_posting(self, url: str, text: str) -> None:
         with self._lock:
             self.postings[url] = text
+
+    # --- postings read in the user's browser ------------------------------
+    def register_browser_posting(self, url: str, title: str, company: str, text: str) -> dict[str, Any]:
+        """Store a posting read by the browser so read_posting/save_results accept it. Raises ValueError when invalid."""
+        canonical = canonical_browser_url(url)
+        title = title.strip() if isinstance(title, str) else ""
+        company = company.strip() if isinstance(company, str) else ""
+        text = text.strip() if isinstance(text, str) else ""
+        if not title:
+            raise ValueError("Falta el título de la oferta.")
+        if len(text) < MIN_BROWSER_TEXT_CHARS:
+            raise ValueError(
+                f"El texto es demasiado corto ({len(text)} caracteres). Pegá el texto completo de la oferta leído de la página."
+            )
+        header = f"{title[:200]} - {company[:200]}\n\n" if company else f"{title[:200]}\n\n"
+        self._store_posting(canonical, (header + text)[:MAX_RAW_POSTING_CHARS])
+        with self._lock:
+            self.seen_urls.add(canonical)
+        item = {"url": canonical, "title": title, "company": company}
+        self._mark_seen_before([item])
+        item["text"] = trim_posting(self.postings[canonical])
+        return item
 
     # --- search -----------------------------------------------------------
     def search_jobs(

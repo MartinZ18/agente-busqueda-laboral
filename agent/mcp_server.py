@@ -4,7 +4,7 @@ In this mode Claude Code is the model and runs the loop, using the user's own Cl
 subscription, so no API key is needed. This server keeps the limits in code:
 - only search/read/save actions exist (no "apply" or "send CV"),
 - a budget of tool calls per search round,
-- results are only saved when every recommended URL came from a search tool,
+- results are only saved when every recommended URL came from a search tool or register_browser_posting,
 - every saved report also updates resultados/historial.json so later runs can mark postings already seen.
 
 One server process serves one Claude Code session on the user's machine, so the
@@ -25,7 +25,14 @@ from mcp.server.mcpserver import MCPServer
 from .loop import _validate_submission
 from .profile import Profile, cv_text_from_upload, load_profile, save_profile
 from .prompts import build_context
-from .tools import MAX_SEARCHES_PER_CALL, MAX_URLS_PER_CALL, History, Toolbox, run_tool
+from .tools import (
+    MAX_SEARCHES_PER_CALL,
+    MAX_URLS_PER_CALL,
+    History,
+    Toolbox,
+    canonical_browser_url,
+    run_tool,
+)
 
 PROJECT_DIR = Path(__file__).resolve().parent.parent
 RESULTS_DIR = PROJECT_DIR / "resultados"
@@ -37,6 +44,7 @@ server = MCPServer(
     instructions=(
         "Herramientas para buscar ofertas laborales según el perfil del usuario. "
         "Empezá siempre con get_profile. Terminá cada búsqueda con save_results. "
+        "Las ofertas leídas en el Chrome del usuario (solo con su permiso) se registran con register_browser_posting. "
         "No existe ninguna herramienta para postular: postular lo decide el usuario."
     ),
 )
@@ -187,6 +195,32 @@ def read_postings(urls: list[str]) -> str:
     return run_tool(_state["toolbox"], "read_postings", {"urls": unique, "max_runs": granted})
 
 
+@server.tool(structured_output=False)
+def register_browser_posting(url: str, title: str, company: str, text: str) -> str:
+    """Registra una oferta leída en el Chrome del usuario (solo LinkedIn, Bumeran o ZonaJobs, y solo con su permiso)
+    para poder recomendarla en save_results. El servidor no visita esas páginas: vos pasás el texto completo leído de la página.
+    url: https de la oferta (la de LinkedIn se normaliza a /jobs/view/<id>/). text: el texto completo de la oferta, no un resumen.
+    Cuenta como una llamada del límite de la ronda. Devuelve la URL a usar en save_results y el texto recortado."""
+    if (limit_msg := _budget_exhausted()) is not None:
+        return limit_msg
+    try:
+        item = _state["toolbox"].register_browser_posting(url, title, company, text)
+    except ValueError as exc:
+        return f"Error en los parámetros: {exc}"
+    seen = f" ({item['ya_vista']})" if "ya_vista" in item else ""
+    return f"Oferta registrada{seen}. Usá esta URL en save_results: {item['url']}\n\n## {item['url']}\n{item['text']}"
+
+
+def _canonical_if_browser(entry: Any) -> Any:
+    """Copy of a recommended/discarded entry with an allowed-browser-domain URL in its canonical form (others untouched)."""
+    if not isinstance(entry, dict) or not isinstance(entry.get("url"), str):
+        return entry
+    try:
+        return {**entry, "url": canonical_browser_url(entry["url"])}
+    except ValueError:
+        return entry
+
+
 def _render_report(args: dict[str, Any], when: dt.datetime) -> str:
     lines = [f"# Búsqueda del {when:%d/%m/%Y %H:%M}", "", f"## Recomendadas ({len(args['recommended'])})", ""]
     for rec in sorted(args["recommended"], key=lambda r: -r.get("score", 0)):
@@ -211,7 +245,10 @@ def save_results(recommended: list[dict[str, Any]], discarded: list[dict[str, An
     """Guarda el resultado final de la búsqueda en un informe y cierra la ronda.
     recommended: [{title, company, url, score (0-100), why, missing_requirements: [{text, gate: "fail" | "flag"}]}]
     Una recomendada con algún gate "fail" se rechaza: va en discarded.
-    discarded: [{title, url, reason}]. Solo se aceptan URLs devueltas por search_jobs."""
+    discarded: [{title, url, reason}]. Solo se aceptan URLs devueltas por las herramientas de búsqueda y lectura o registradas con register_browser_posting."""
+    # A browser posting is accepted under its canonical URL even if the model pastes the tracking-param one.
+    recommended = [_canonical_if_browser(r) for r in recommended] if isinstance(recommended, list) else recommended
+    discarded = [_canonical_if_browser(d) for d in discarded] if isinstance(discarded, list) else discarded
     args = {"recommended": recommended, "discarded": discarded, "notes": notes}
     error = _validate_submission(args, _state["toolbox"].seen_urls)
     if error is not None:
