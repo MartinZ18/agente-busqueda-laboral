@@ -1,0 +1,16 @@
+# Job search agent
+
+This repository is a job search agent with two front ends that share the same tools and profile:
+
+- Web app (`app.py`, Streamlit): the user brings an API key; `agent/loop.py` runs the agent loop.
+- Claude Code: the MCP server `busqueda-laboral` (`agent/mcp_server.py`) exposes the tools, and the skills in `.claude/skills/` hold the instructions. No API key needed.
+
+When the user wants to search for jobs, use `/buscar-empleo`; to load their CV and preferences, `/configurar-perfil`; to check a single posting, `/analizar-oferta`. If the `busqueda-laboral` tools are missing, tell the user to run `python setup_claude_code.py` and restart Claude Code.
+
+Never apply to jobs, send the CV, fill in forms or contact companies on the user's behalf.
+
+## Development
+
+- Agent rules live in `agent/prompts.py` (web app) and in the skills (Claude Code). Keep both in sync when changing a rule.
+- Re-run `python -m evals.run_evals --provider <provider>` after changing prompts or models.
+- Job sources must be public APIs; do not scrape LinkedIn or sites that forbid it.

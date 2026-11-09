@@ -7,3 +7,9 @@ resultados/
 PLAN.md
 PROGRESS.md
 bench/runs/
+
+# Product files (override global ignores)
+!CLAUDE.md
+!.claude/
+.claude/*
+!.claude/skills/
