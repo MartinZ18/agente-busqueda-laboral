@@ -106,10 +106,10 @@ def check_mojibake() -> None:
 
 def check_himalayas_read() -> None:
     url = HIMALAYAS_URL
-    name = "himalayas read_posting on unseen URL, fresh Toolbox"
+    name = "himalayas URL pasted by the user (read_external_posting), fresh Toolbox"
     try:
         tb = Toolbox()
-        text = tb.read_posting(url)
+        text = tb.read_external_posting(url)
         if "Concurrences" not in text and "No pude encontrar" in text:
             # Job likely expired: take any live himalayas URL from a search and read it with another Toolbox.
             live = Toolbox().search_jobs("python", "himalayas", limit=3)
@@ -118,7 +118,7 @@ def check_himalayas_read() -> None:
             url = live[0]["url"]
             print(f"  original job gone; using live URL {url}")
             tb = Toolbox()
-            text = tb.read_posting(url)
+            text = tb.read_external_posting(url)
             expected = live[0]["company"]
         else:
             expected = "Concurrences"
@@ -135,7 +135,7 @@ def check_himalayas_unknown() -> None:
     name = "himalayas unknown URL returns Spanish guidance, no exception"
     try:
         tb = Toolbox()
-        text = tb.read_posting(UNKNOWN_URL)
+        text = tb.read_external_posting(UNKNOWN_URL)
         ok = "búsqueda" in text and "himalayas" in text and UNKNOWN_URL not in tb.seen_urls
         record(name, ok, text[:80])
     except Exception as exc:  # noqa: BLE001
@@ -192,7 +192,7 @@ def check_computrabajo_read(tb: Toolbox | None) -> None:
     try:
         same = tb.read_posting(url)
         fresh_tb = recording_toolbox()
-        fresh = fresh_tb.read_posting(url + "?utm_source=x#frag")  # query/fragment must be stripped before requesting
+        fresh = fresh_tb.read_external_posting(url + "?utm_source=x#frag")  # query/fragment must be stripped before requesting
         results = []
         for label, box, text in (("same", tb, same), ("fresh", fresh_tb, fresh)):
             good = len(text) > 300 and "Descripción de la oferta" in text and not any(b in text for b in boilerplate[:2])

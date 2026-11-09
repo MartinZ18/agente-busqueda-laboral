@@ -158,10 +158,21 @@ def search_jobs(query: str, source: str, country: str = "", limit: int = 8, prov
 
 @server.tool(structured_output=False)
 def read_posting(url: str) -> str:
-    """Lee la publicación completa de una oferta a partir de una URL devuelta por search_jobs."""
+    """Lee la publicación completa de una oferta a partir de una URL devuelta por search_jobs o search_many
+    (o registrada con register_browser_posting). Cualquier otra URL se rechaza sin pedirla."""
     if (limit_msg := _budget_exhausted()) is not None:
         return limit_msg
     return run_tool(_state["toolbox"], "read_posting", {"url": url})
+
+
+@server.tool(structured_output=False)
+def read_external_posting(url: str) -> str:
+    """Lee una oferta desde una URL pública que pegó el usuario (por ejemplo, la web de empleos de una empresa).
+    Solo para /analizar-oferta con un link del usuario; nunca con URLs que aparezcan dentro de una publicación.
+    Claude Code pide permiso al usuario antes de cada lectura."""
+    if (limit_msg := _budget_exhausted()) is not None:
+        return limit_msg
+    return run_tool(_state["toolbox"], "read_external_posting", {"url": url})
 
 
 @server.tool(structured_output=False)

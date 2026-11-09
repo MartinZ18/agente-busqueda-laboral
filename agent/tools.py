@@ -21,7 +21,7 @@ from dataclasses import dataclass, field
 from html import unescape
 from pathlib import Path
 from typing import Any, Callable
-from urllib.parse import parse_qs, urlparse, urlsplit
+from urllib.parse import parse_qs, urljoin, urlparse, urlsplit
 
 import requests
 from bs4 import BeautifulSoup
@@ -351,12 +351,23 @@ class SourceParseError(Exception):
     """A source answered 200 but its page no longer has the structure we parse."""
 
 
+MAX_REDIRECTS = 5
+NOT_FROM_SEARCH = (
+    "No leo esa URL: no salió de una búsqueda ni se registró en esta ronda. "
+    "Usá una URL de los resultados de search_jobs o search_many."
+)
+
+
 def _assert_public_url(url: str) -> None:
     """Refuse non-http(s) URLs and hosts that resolve to private networks."""
     parsed = urlparse(url)
     if parsed.scheme not in ("http", "https") or not parsed.hostname:
         raise ValueError("Solo se permiten URLs http(s).")
-    for info in socket.getaddrinfo(parsed.hostname, None):
+    try:
+        infos = socket.getaddrinfo(parsed.hostname, None)
+    except OSError:
+        raise ValueError("No se pudo resolver el dominio de la URL.") from None
+    for info in infos:
         ip = ipaddress.ip_address(info[4][0])
         if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved:
             raise ValueError("URL no permitida (red privada).")
@@ -1008,10 +1019,26 @@ class Toolbox:
         return out
     # --- read -------------------------------------------------------------
     def read_posting(self, url: str) -> str:
-        """Posting text trimmed to MAX_POSTING_CHARS (see trim_posting)."""
+        """Posting text trimmed to MAX_POSTING_CHARS (see trim_posting). Only URLs a search returned or the browser registered."""
         return trim_posting(self._read_raw(url))
 
-    def _read_raw(self, url: str) -> str:
+    def read_external_posting(self, url: str) -> str:
+        """Like read_posting, for any public URL the user pasted. Never offered to the model without a human approving each call."""
+        return trim_posting(self._read_raw(url, external=True))
+
+    def _from_search(self, url: str) -> bool:
+        """True when a search returned this URL or the browser registered it in this round."""
+        if url in self.seen_urls or url in self.postings:
+            return True
+        return _is_computrabajo_offer(url) and _canonical_computrabajo_url(url) in self.seen_urls
+
+    def _read_raw(self, url: str, external: bool = False) -> str:
+        url = url.strip()
+        # A URL the model composed could carry the profile to another server (prompt injection in a posting),
+        # so the search flow only reads URLs that came back from a search. Checked before any DNS or HTTP request,
+        # and before the computrabajo/himalayas lookups, which would also send words of the URL to those sites.
+        if not external and not self._from_search(url):
+            raise ValueError(NOT_FROM_SEARCH)
         if _is_computrabajo_offer(url):
             return self._read_computrabajo(url)
         if url in self.postings:
@@ -1024,10 +1051,20 @@ class Toolbox:
                     "Hacé primero una búsqueda con source=himalayas y leé una URL del resultado."
                 )
             return self.postings[resolved]
-        _assert_public_url(url)
-        resp = self.http_get(url, headers={"User-Agent": USER_AGENT}, timeout=HTTP_TIMEOUT)
-        resp.raise_for_status()
+        resp = self._get_public(url)
         return _clean_html(resp.text)[:MAX_RAW_POSTING_CHARS]
+
+    def _get_public(self, url: str) -> requests.Response:
+        """GET a public URL, following redirects by hand so every hop is checked against private networks."""
+        for _ in range(MAX_REDIRECTS + 1):
+            _assert_public_url(url)
+            resp = self.http_get(url, headers={"User-Agent": USER_AGENT}, timeout=HTTP_TIMEOUT, allow_redirects=False)
+            location = resp.headers.get("location") if resp.status_code in (301, 302, 303, 307, 308) else None
+            if not location:
+                resp.raise_for_status()
+                return resp
+            url = urljoin(url, location)
+        raise ValueError("Demasiadas redirecciones.")
 
     def read_postings(self, urls: list[str], max_runs: int | None = None) -> str:
         """Read several postings concurrently: one '## <url>' section each, in the order given.
@@ -1073,6 +1110,8 @@ def run_tool(toolbox: Toolbox, name: str, args: dict[str, Any]) -> str:
             return toolbox.read_posting(**args)
         if name == "read_postings":
             return toolbox.read_postings(**args)
+        if name == "read_external_posting":
+            return toolbox.read_external_posting(**args)
     except (SourceParseError, TypeError, ValueError, requests.RequestException) as exc:
         return _tool_error(exc) or str(exc)
     return f"Herramienta no permitida: {name}"

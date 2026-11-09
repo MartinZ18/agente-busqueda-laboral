@@ -35,7 +35,8 @@ SERVER_TOOLS = [
     "read_postings", "save_results", "register_browser_posting",
 ]
 # save_profile belongs to /configurar-perfil; a search never writes the profile.
-SERVER_TOOLS_DENIED = ["save_profile"]
+# read_external_posting reads any public URL: only /analizar-oferta uses it, with the user approving each call.
+SERVER_TOOLS_DENIED = ["save_profile", "read_external_posting"]
 CHROME_TOOLS = [
     "tabs_context_mcp", "tabs_create_mcp", "navigate", "get_page_text",
     "read_page", "find", "tabs_close_mcp",
