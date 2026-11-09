@@ -55,7 +55,8 @@ def main() -> int:
     print("\nListo. Ahora:")
     print(f"  1. Abrí Claude Code en esta carpeta:  cd \"{ROOT}\"  y  claude")
     print(f"  2. Aprobá el servidor MCP '{SERVER_NAME}' cuando te lo pregunte.")
-    print("  3. Escribí /configurar-perfil y después /buscar-empleo")
+    print("  3. Escribí /configurar-perfil")
+    print("  4. Para buscar, cerrá Claude Code y corré:  python buscar_empleo.py  (más barato que /buscar-empleo)")
     return 0
 
 

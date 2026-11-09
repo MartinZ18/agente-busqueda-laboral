@@ -51,6 +51,17 @@ La primera vez, Claude Code pregunta si aprobás el servidor MCP `busqueda-labor
 | `/buscar-empleo` | Busca, lee y filtra ofertas; guarda un informe en `resultados/` |
 | `/analizar-oferta <texto o URL>` | Compara una oferta puntual con tu perfil |
 
+**Búsqueda más barata y rápida (recomendado).** Para buscar, usá el lanzador en vez de `claude` + `/buscar-empleo`:
+
+```bash
+python buscar_empleo.py                 # Windows (o doble clic en buscar-empleo.bat)
+python3 buscar_empleo.py                # macOS / Linux
+python buscar_empleo.py --sin-chrome    # sin preguntar por Chrome
+python buscar_empleo.py priorizá empresas de producto
+```
+
+Abre Claude Code con Sonnet y solo con las herramientas que usa la búsqueda: el servidor `busqueda-laboral` y las de lectura de Chrome. Sin terminal, sin archivos, sin web y sin las de Chrome que hacen clics o completan formularios. Además, todas se cargan desde el arranque. Por defecto, Claude Code carga las herramientas de Chrome a mitad de la sesión, y eso vuelve a escribir toda la caché del contexto. Medido con Chrome: de US$0,60 y 59 s a unos US$0,35-0,40 y 40-60 s. No cambia tu configuración de Claude Code. `--dry-run` muestra el comando sin ejecutarlo, y lo que va después de `--` se le pasa directo a `claude`.
+
 Cuando el agente use una herramienta por primera vez, Claude Code pide permiso: elegí la opción de no volver a preguntar. Para aprobarlas desde el principio, agregá `"mcp__busqueda-laboral__*"` a `permissions.allow` en `.claude/settings.local.json`.
 
 Si tenés la variable de entorno `ANTHROPIC_API_KEY` definida, Claude Code la usa en lugar de tu suscripción. Borrala para usar el plan de Claude.
