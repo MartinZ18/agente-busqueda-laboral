@@ -1,0 +1,8 @@
+openai>=2.0
+streamlit>=1.40
+pypdf>=5.0
+python-dotenv>=1.0
+requests>=2.32
+beautifulsoup4>=4.12
+anthropic>=2.6
+mcp>=2.3
