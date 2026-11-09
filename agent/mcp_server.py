@@ -130,8 +130,9 @@ def _render_report(args: dict[str, Any], when: dt.datetime) -> str:
             str(rec.get("why", "")),
             "",
         ]
-        if rec.get("missing_requirements"):
-            lines += ["No cumplís: " + "; ".join(map(str, rec["missing_requirements"])), ""]
+        flags = [m["text"] for m in rec.get("missing_requirements", []) if m.get("gate") == "flag"]
+        if flags:
+            lines += ["A revisar: " + "; ".join(flags), ""]
     lines += [f"## Descartadas ({len(args['discarded'])})", ""]
     lines += [f"- [{d.get('title', '')}]({d.get('url', '')}): {d.get('reason', '')}" for d in args["discarded"]]
     if args.get("notes"):
@@ -142,7 +143,8 @@ def _render_report(args: dict[str, Any], when: dt.datetime) -> str:
 @server.tool(structured_output=False)
 def save_results(recommended: list[dict[str, Any]], discarded: list[dict[str, Any]], notes: str = "") -> str:
     """Guarda el resultado final de la búsqueda en un informe y cierra la ronda.
-    recommended: [{title, company, url, score (0-100), why, missing_requirements: [..]}]
+    recommended: [{title, company, url, score (0-100), why, missing_requirements: [{text, gate: "fail" | "flag"}]}]
+    Una recomendada con algún gate "fail" se rechaza: va en discarded.
     discarded: [{title, url, reason}]. Solo se aceptan URLs devueltas por search_jobs."""
     args = {"recommended": recommended, "discarded": discarded, "notes": notes}
     error = _validate_submission(args, _state["toolbox"].seen_urls)

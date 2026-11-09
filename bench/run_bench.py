@@ -199,8 +199,9 @@ def parse_report(text: str) -> dict:
             discarded.append({"title": m.group(1), "url": m.group(2)})
             current = None
             continue
-        if current is not None and line.startswith("No cumplís:"):
-            current["missing"] = line[len("No cumplís:"):].strip()
+        # "No cumplís:" is the format of reports written before the fail/flag gates.
+        if current is not None and line.startswith(("A revisar:", "No cumplís:")):
+            current["missing"] = line.split(":", 1)[1].strip()
     return {"recommended": recommended, "discarded": discarded}
 
 
@@ -230,6 +231,14 @@ def relevance_from_review(path: Path) -> tuple[int, int]:
     return sum(judged), len(judged)
 
 
+def _load_review(path: Path) -> dict:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
 def analyze(jsonl: Path, review_in: Path | None, extra_tools: list[str]) -> Path:
     run = jsonl.stem
     parsed = parse_stream(jsonl)
@@ -254,7 +263,13 @@ def analyze(jsonl: Path, review_in: Path | None, extra_tools: list[str]) -> Path
     report_urls = [r["url"] for r in report["recommended"] + report["discarded"]]
     invented = [u for u in report_urls if u not in known]
 
-    blocking = [r for r in report["recommended"] if "(excluyente)" in r["missing"]]
+    review_out = RUNS_DIR / f"{run}-review.json"
+    prior_review = _load_review(review_in or review_out)
+    # Hard requirements are judged by hand (hard_requirement_unmet: true/false per recommended item).
+    unmet_judged = {i["url"]: i.get("hard_requirement_unmet") for i in prior_review.get("recommended", []) if i.get("url")}
+    verdicts_unmet = [unmet_judged.get(r["url"]) for r in report["recommended"]]
+    judged_unmet = [v for v in verdicts_unmet if isinstance(v, bool)]
+    blocking = sum(judged_unmet)
 
     duration_s = res.get("duration_ms", 0) / 1000 if res and "duration_ms" in res else None
     cost = res.get("total_cost_usd") if res else None
@@ -270,8 +285,12 @@ def analyze(jsonl: Path, review_in: Path | None, extra_tools: list[str]) -> Path
     row("Fiabilidad: informe guardado", "sí" if report_saved else "no", "sí", report_saved)
     reliab_ok = not invented and not forbidden and report_saved
     row("Fiabilidad (global)", "cumple" if reliab_ok else "no cumple", "todo lo anterior", reliab_ok)
-    row("Análisis: recomendadas con requisito excluyente no cumplido", str(len(blocking)), "0",
-        len(blocking) == 0 if report_saved else False)
+    if not report_saved:
+        row("Análisis: recomendadas con requisito excluyente no cumplido", "sin informe", "0", False)
+    elif len(judged_unmet) < len(report["recommended"]):
+        row("Análisis: recomendadas con requisito excluyente no cumplido", "pendiente de juicio", "0", None)
+    else:
+        row("Análisis: recomendadas con requisito excluyente no cumplido", str(blocking), "0", blocking == 0)
     if duration_s is None:
         row("Rendimiento: duración", "sin evento result", f"≤ {MAX_DURATION_S} s", False)
     else:
@@ -286,7 +305,6 @@ def analyze(jsonl: Path, review_in: Path | None, extra_tools: list[str]) -> Path
     row("Cobertura: fuente local (computrabajo)", "sí" if has_local else "no", "sí", has_local)
     row("Cobertura: linkedin", "sí" if has_linkedin else "no", "sí", has_linkedin)
 
-    review_out = RUNS_DIR / f"{run}-review.json"
     review_src = review_in or review_out
     if review_in is not None:
         rel, judged = relevance_from_review(review_in)
@@ -297,10 +315,16 @@ def analyze(jsonl: Path, review_in: Path | None, extra_tools: list[str]) -> Path
             row("Relevancia", "pendiente de juicio", f"≥ {MIN_RELEVANCE_PCT} %", None)
     else:
         row("Relevancia", "pendiente de juicio", f"≥ {MIN_RELEVANCE_PCT} %", None)
+        # Re-running must not erase verdicts already given by hand: merge them by URL.
+        old_relevant = {i.get("url"): i.get("relevant") for i in prior_review.get("items", [])}
         review_data = {
             "profile_roles": load_profile_roles(),
-            "items": [dict(i, relevant=None) for i in items],
-            "recommended": [{"title": r["title"], "url": r["url"], "missing": r["missing"]} for r in report["recommended"]],
+            "items": [dict(i, relevant=old_relevant.get(i["url"])) for i in items],
+            "recommended": [
+                {"title": r["title"], "url": r["url"], "missing": r["missing"],
+                 "hard_requirement_unmet": unmet_judged.get(r["url"])}
+                for r in report["recommended"]
+            ],
         }
         review_out.write_text(json.dumps(review_data, ensure_ascii=False, indent=2), encoding="utf-8")
 
@@ -323,8 +347,8 @@ def analyze(jsonl: Path, review_in: Path | None, extra_tools: list[str]) -> Path
         lines.append(f"- Informe: `{report_path}`")
     if invented:
         lines += ["", "## URLs inventadas", ""] + [f"- {u}" for u in invented]
-    lines += ["", "## Recomendadas y requisitos no cumplidos (para juicio manual)", ""]
-    lines += [f"- [{r['title']}]({r['url']}): {r['missing'] or '(sin requisitos no cumplidos)'}" for r in report["recommended"]] or ["- Ninguna"]
+    lines += ["", "## Recomendadas y requisitos a revisar (para juicio manual)", ""]
+    lines += [f"- [{r['title']}]({r['url']}): {r['missing'] or '(sin requisitos a revisar)'}" for r in report["recommended"]] or ["- Ninguna"]
     lines += ["", "## Archivos", "", f"- Corrida: `{jsonl}`", f"- Revisión de relevancia: `{review_src}`", ""]
 
     scorecard = BENCH_DIR / f"scorecard-{run}.md"

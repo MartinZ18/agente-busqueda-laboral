@@ -165,8 +165,9 @@ with tab_search:
             with st.container(border=True):
                 st.markdown(f"**[{rec['title']}]({rec['url']})** · {rec['company']} · {rec['score']}/100")
                 st.write(rec["why"])
-                if rec.get("missing_requirements"):
-                    st.caption("No cumplís: " + "; ".join(rec["missing_requirements"]))
+                flags = [m["text"] for m in rec.get("missing_requirements") or [] if m.get("gate") == "flag"]
+                if flags:
+                    st.caption("A revisar: " + "; ".join(flags))
                 st.caption(f"Fuente: {urlparse(rec['url']).netloc.removeprefix('www.')}")
         if result.discarded:
             with st.expander(f"Descartadas ({len(result.discarded)})"):

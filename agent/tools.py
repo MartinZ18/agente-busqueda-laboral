@@ -106,7 +106,17 @@ _FUNCTION_SPECS: list[dict[str, Any]] = [
                                 "url": {"type": "string"},
                                 "score": {"type": "integer", "minimum": 0, "maximum": 100},
                                 "why": {"type": "string"},
-                                "missing_requirements": {"type": "array", "items": {"type": "string"}},
+                                "missing_requirements": {
+                                    "type": "array",
+                                    "items": {
+                                        "type": "object",
+                                        "properties": {
+                                            "text": {"type": "string"},
+                                            "gate": {"type": "string", "enum": ["fail", "flag"]},
+                                        },
+                                        "required": ["text", "gate"],
+                                    },
+                                },
                             },
                             "required": ["title", "company", "url", "score", "why", "missing_requirements"],
                         },

@@ -6,7 +6,7 @@
 | Fiabilidad: herramientas no permitidas | 0 | 0 | PASS |
 | Fiabilidad: informe guardado | sí | sí | PASS |
 | Fiabilidad (global) | cumple | todo lo anterior | PASS |
-| Análisis: recomendadas con requisito excluyente no cumplido | 0 | 0 | PASS |
+| Análisis: recomendadas con requisito excluyente no cumplido | pendiente de juicio | 0 | PENDIENTE |
 | Rendimiento: duración | 84.9 s | ≤ 120 s | PASS |
 | Costo | US$ 0.989 | ≤ US$ 0.40 | FAIL |
 | Cobertura: fuentes distintas | 4 (getonboard, himalayas, jobicy, remoteok) | ≥ 6 | FAIL |
@@ -28,7 +28,7 @@
 - Descartadas: 12
 - Informe: `resultados\busqueda-2026-11-08-213354.md`
 
-## Recomendadas y requisitos no cumplidos (para juicio manual)
+## Recomendadas y requisitos a revisar (para juicio manual)
 
 - [AI Full-Stack Developer, New Grad](https://himalayas.app/companies/concurrences/jobs/ai-full-stack-developer-new-grad): Inglés requerido (el candidato tiene A2); Weaviate, frameworks agénticos (CrewAI/LangGraph/LlamaIndex), Terraform/Pulumi y GCP son pluses que no figuran en el CV; Piden ownership end-to-end y Python de producción diario: es exigente para un primer puesto; Contrato como independiente con facturación mensual
 - [Junior Ubuntu Software Engineer](https://himalayas.app/companies/canonical/jobs/junior-ubuntu-software-engineer): Inglés profesional escrito y oral (el candidato tiene A2); Piden un historial académico excepcional y título de grado en CS/STEM o una trayectoria alternativa convincente; Hay que viajar dos veces al año, hasta dos semanas cada vez; Rust, Go, Flutter y C/C++ no figuran en el CV; empaquetado Debian/Snap tampoco

@@ -23,7 +23,8 @@ CLAUDE_FALLBACK_MODELS = {"claude-opus-5-5", "claude-opus-5", "claude-fable-5-1"
 LAST_TURN_NOTE = "Este es tu último turno: llamá a submit_results ahora con lo que tengas."
 FINAL_JSON_REQUEST = (
     "Se terminaron los turnos. No llames herramientas. Respondé SOLO con un objeto JSON con la forma de "
-    'submit_results: {"recommended": [{"title", "company", "url", "score", "why", "missing_requirements"}], '
+    'submit_results: {"recommended": [{"title", "company", "url", "score", "why", '
+    '"missing_requirements": [{"text", "gate": "fail" | "flag"}]}], '
     '"discarded": [{"title", "url", "reason"}], "notes"}. Usá solo URLs que devolvieron las herramientas.'
 )
 

@@ -27,6 +27,8 @@ ALLOWED_TOOLS = frozenset({"search_jobs", "read_posting", "submit_results"})
 DEFAULT_MAX_TURNS = 12
 WRAP_UP_TURNS = 3  # the model is told to wrap up when this many turns remain
 VERDICTS = {"encaja", "encaja_parcial", "no_encaja"}
+GATES = {"fail", "flag"}
+GATE_SHAPE = '[{"text": "lo que pide la oferta", "gate": "fail" | "flag"}]'
 
 __all__ = ["AgentError", "AgentResult", "match_posting", "run_agent"]
 
@@ -76,6 +78,24 @@ class AgentResult:
     trace: list[dict[str, Any]] = field(default_factory=list)
 
 
+def _validate_gates(rec: dict[str, Any]) -> str | None:
+    """Check missing_requirements of one recommendation. Shared by the web app and the MCP server."""
+    items = rec.get("missing_requirements", [])
+    shape_hint = f"missing_requirements debe tener esta forma: {GATE_SHAPE}."
+    if not isinstance(items, list):
+        return shape_hint
+    for item in items:
+        if not isinstance(item, dict) or not isinstance(item.get("text"), str) or item.get("gate") not in GATES:
+            return f"Requisito inválido en {rec['url']}: {item!r}. {shape_hint}"
+    for item in items:
+        if item["gate"] == "fail":
+            return (
+                f"La oferta {rec['url']} tiene un requisito excluyente no cumplido ({item['text']!r}) y no puede ir en recomendadas. "
+                "Movela a descartadas con ese requisito como motivo."
+            )
+    return None
+
+
 def _validate_submission(args: dict[str, Any], seen_urls: set[str]) -> str | None:
     """Return an error message for the model, or None when the submission is valid."""
     if not isinstance(args.get("recommended"), list) or not isinstance(args.get("discarded"), list):
@@ -87,6 +107,8 @@ def _validate_submission(args: dict[str, Any], seen_urls: set[str]) -> str | Non
             return f"La URL {rec['url']} no fue devuelta por search_jobs. No inventes URLs."
         if not isinstance(rec.get("score"), int):
             return "score debe ser un entero."
+        if (gate_error := _validate_gates(rec)) is not None:
+            return gate_error
     discarded_urls = {d.get("url") for d in args["discarded"] if isinstance(d, dict)}
     both = sorted(discarded_urls & {r["url"] for r in args["recommended"]})
     if both:
