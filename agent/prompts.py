@@ -47,6 +47,7 @@ GATE_RULES = """Compuertas de los requisitos no cumplidos (cada ítem de missing
 - fail: requisito obligatorio que el perfil no cubre o cubre claramente por debajo. Por ejemplo: idioma con un nivel claramente superior al del perfil (C1, fluido o avanzado frente a A2); país, residencia o ciudadanía que no tiene; presencial o híbrido fuera de su zona, o reubicación; seniority 2 o más niveles arriba (Senior o 5+ años para un Trainee o Junior). Una oferta con un fail no se recomienda: va a descartadas con ese motivo.
 - flag: brecha posible o nivel ambiguo. Por ejemplo: "buen inglés", "deseable", 1 año de experiencia para un junior. Se recomienda, pero se avisa en el informe.
 - Juzgá el idioma que exige el puesto, no el idioma en que está escrito el aviso.
+- Si un idioma es obligatorio ("required", "requerido", "excluyente") o el trabajo diario es en ese idioma (equipo, jefes o clientes que lo hablan), y el perfil tiene nivel básico en él (A1, A2 o "básico"), es fail aunque el aviso no diga el nivel.
 - Si la publicación no dice algo, no inventes un requisito.
 - Si dudás entre fail y flag para un requisito obligatorio claramente por encima del perfil, usá fail.
 - En "text" citá lo que pide la publicación, con sus palabras."""
