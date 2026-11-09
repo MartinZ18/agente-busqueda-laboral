@@ -6,7 +6,7 @@
 | Fiabilidad: herramientas no permitidas | 0 | 0 | PASS |
 | Fiabilidad: informe guardado | sí | sí | PASS |
 | Fiabilidad (global) | cumple | todo lo anterior | PASS |
-| Análisis: recomendadas con requisito excluyente no cumplido | pendiente de juicio | 0 | PENDIENTE |
+| Análisis: recomendadas con requisito excluyente no cumplido | 4 | 0 | FAIL |
 | Rendimiento: duración | 84.9 s | ≤ 120 s | PASS |
 | Costo | US$ 0.989 | ≤ US$ 0.40 | FAIL |
 | Cobertura: fuentes distintas | 4 (getonboard, himalayas, jobicy, remoteok) | ≥ 6 | FAIL |
