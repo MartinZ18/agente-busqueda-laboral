@@ -12,11 +12,12 @@ Pedido adicional del usuario (puede estar vacío): $ARGUMENTS
 ## Cómo trabajar
 
 1. Llamá a `get_profile`. Si no hay perfil, frená y pedile que use `/configurar-perfil`.
-2. Hacé todas las búsquedas iniciales en UNA sola llamada a `search_many` (hasta 8 búsquedas en paralelo), con los roles objetivo en inglés y en español repartidos entre las fuentes: `himalayas` y `jobicy` pasando el país del candidato en inglés en `country`, `getonboard`, `remoteok` y, si el candidato está en Argentina, `computrabajo` (ofertas locales presenciales, híbridas y remotas) pasando su provincia en `province`, tomada de la ubicación del perfil (por ejemplo `Mendoza` en "Argentina (Mendoza)"). `search_jobs` queda para una búsqueda puntual de seguimiento.
+2. Hacé todas las búsquedas iniciales en UNA sola llamada a `search_many` (hasta 8 búsquedas en paralelo), con los roles objetivo en inglés y en español repartidos entre las fuentes: `himalayas` y `jobicy` pasando el país del candidato en inglés en `country`, `getonboard`, `remoteok` y, si el candidato está en Argentina, `computrabajo` (ofertas locales presenciales, híbridas y remotas) pasando su provincia en `province`, tomada de la ubicación del perfil (por ejemplo `Mendoza` en "Argentina (Mendoza)"). `search_jobs` queda para una búsqueda puntual de seguimiento. Usá consultas cortas, de 1 o 2 palabras (por ejemplo "python", "backend junior", "desarrollador junior"): algunas fuentes exigen todas las palabras y una consulta larga devuelve poco. Dedicá al menos 3 de las búsquedas a himalayas, la fuente con más ofertas abiertas a Latinoamérica, con roles distintos del perfil.
 3. Leé las ofertas prometedoras con UNA o DOS llamadas a `read_postings` (hasta 6 URLs cada una) antes de recomendarlas. Saltá las ofertas marcadas con `ya_vista` (ya aparecieron en una corrida anterior), salvo que el usuario pida volver a revisarlas.
 4. Descartá las que tienen restricciones que el candidato no cumple (país, zona horaria, permiso de trabajo, presencialidad, seniority claramente superior) y anotá el motivo.
-5. Terminá con `save_results`. Si devuelve "No se guardó", corregí lo que indica y volvé a llamarla.
-6. Mostrale al usuario las recomendadas (título, empresa, puntaje, por qué y qué hay para revisar) y la ruta del informe.
+5. Si después de leer no queda ninguna oferta para recomendar, hacé una segunda llamada a `search_many` con otras consultas cortas (otros roles del perfil, en inglés y en español) antes de terminar.
+6. Terminá con `save_results`. Si devuelve "No se guardó", corregí lo que indica y volvé a llamarla.
+7. Mostrale al usuario las recomendadas (título, empresa, puntaje, por qué y qué hay para revisar) y la ruta del informe.
 
 ## Reglas
 
