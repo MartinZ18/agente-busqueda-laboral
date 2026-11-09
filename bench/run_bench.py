@@ -373,7 +373,14 @@ def analyze(jsonl: Path, review_in: Path | None, extra_tools: list[str]) -> Path
         lines += ["", "## URLs inventadas", ""] + [f"- {u}" for u in invented]
     lines += ["", "## Recomendadas y requisitos a revisar (para juicio manual)", ""]
     lines += [f"- [{r['title']}]({r['url']}): {r['missing'] or '(sin requisitos a revisar)'}" for r in report["recommended"]] or ["- Ninguna"]
-    lines += ["", "## Archivos", "", f"- Corrida: `{jsonl}`", f"- Revisión de relevancia: `{review_src}`", ""]
+    def rel(path: Path) -> str:
+        # Scorecards are committed: never write the developer's absolute paths into them.
+        try:
+            return Path(path).resolve().relative_to(ROOT).as_posix()
+        except ValueError:
+            return Path(path).name
+
+    lines += ["", "## Archivos", "", f"- Corrida: `{rel(jsonl)}`", f"- Revisión de relevancia: `{rel(review_src)}`", ""]
 
     scorecard = BENCH_DIR / f"scorecard-{run}.md"
     scorecard.write_text("\n".join(lines), encoding="utf-8")

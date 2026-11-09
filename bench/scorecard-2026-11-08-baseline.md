@@ -37,5 +37,5 @@
 
 ## Archivos
 
-- Corrida: `bench\runs\2026-11-08-baseline.jsonl`
-- Revisión de relevancia: `bench\runs\2026-11-08-baseline-review.json`
+- Corrida: `bench/runs/2026-11-08-baseline.jsonl`
+- Revisión de relevancia: `bench/runs/2026-11-08-baseline-review.json`
