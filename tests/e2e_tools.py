@@ -161,8 +161,9 @@ def computrabajo_search(query: str, province: str, limit: int = 10) -> tuple[Too
 
 
 def check_computrabajo_mendoza() -> Toolbox | None:
-    name = "computrabajo 'python' Mendoza: absolute ar.computrabajo.com URLs without query, local or remote"
-    tb, items = computrabajo_search("python", "Mendoza")
+    # "programador": Mendoza listings rarely have "python" in the title, and titles are now filtered by the query.
+    name = "computrabajo 'programador' Mendoza: absolute ar.computrabajo.com URLs without query, local or remote"
+    tb, items = computrabajo_search("programador", "Mendoza")
     if not items:
         no_data(name)
         return None

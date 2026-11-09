@@ -274,7 +274,7 @@ def _query_keywords(query: str) -> tuple[list[str], list[str]]:
     Seniority/filler words are dropped. Specific words ("python", "backend") win; if only
     generic role nouns remain ("junior developer"), the first one is the tag and any synonym counts.
     """
-    words = [w for w in re.findall(r"[a-z0-9+#.-]+", query.lower()) if w not in SENIORITY_WORDS]
+    words = [w for w in re.findall(r"[a-z0-9+#.-]+", _norm(query)) if w not in SENIORITY_WORDS]
     specific = [w for w in words if w not in GENERIC_ROLE_WORDS]
     if specific:
         return specific, specific
@@ -284,9 +284,14 @@ def _query_keywords(query: str) -> tuple[list[str], list[str]]:
 
 
 def _matches_terms(text: str, terms: list[str]) -> bool:
-    """True when no filter applies or at least one term appears in the text."""
-    text = text.lower()
-    return not terms or any(t in text for t in terms)
+    """True when no filter applies or at least one term appears in the text (accent-insensitive).
+
+    Short terms ("ia", "ai", "qa") must match a whole word; otherwise "ia" would match "Técnico Electrónico Mendoza"."""
+    text = _norm(text)
+    return not terms or any(
+        re.search(rf"(?<![a-z0-9]){re.escape(_norm(t))}(?![a-z0-9])", text) if len(t) <= 3 else _norm(t) in text
+        for t in terms
+    )
 
 
 def _norm(text: str) -> str:
@@ -699,6 +704,9 @@ class Toolbox:
         items = [item for card in cards if (item := self._computrabajo_card(card)) is not None]
         if not items:
             raise SourceParseError(COMPUTRABAJO_PARSE_ERROR)
+        # The site's search also matches descriptions; keep offers whose title fits the query.
+        _, terms = _query_keywords(query)
+        items = [i for i in items if _matches_terms(i["title"], terms)]
         if province_slug:
             # The page mixes nationwide remote offers with local ones; show the candidate's province first (stable sort).
             items.sort(key=lambda i: province_slug not in _slugify(i["location"]))
@@ -901,8 +909,8 @@ class Toolbox:
         data = self._get_json("https://remoteok.com/api", {"tag": tag or "dev"})
         out = []
         for j in data[1:]:  # first element is a legal notice
-            haystack = f"{j.get('position', '')} {' '.join(j.get('tags') or [])}".lower()
-            if not _matches_terms(haystack, terms):
+            # Title only: remoteok tags are broad ("python" on Solutions Engineer / Account Manager posts).
+            if not _matches_terms(j.get("position", ""), terms):
                 continue
             url = j.get("url", "")
             self._store_posting(
