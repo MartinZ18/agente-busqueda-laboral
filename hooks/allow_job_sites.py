@@ -56,6 +56,12 @@ def reason_to_block(payload: object) -> str | None:
     # Only the job sections: the rest of these sites has redirectors (for example
     # linkedin.com/redir/...) that would take the tab anywhere after the check.
     path = urlsplit(url).path.lower()
+    # Chrome resolves dot segments before navigating (/jobs/../redir/x opens /redir/x), so a
+    # path that could be rewritten is blocked before the prefix check.
+    if any(t in path for t in ("%2f", "%5c", "//")) or any(
+        seg.replace("%2e", ".") in (".", "..") for seg in path.split("/")
+    ):
+        return "La ruta de la URL no puede tener segmentos '.' o '..' ni barras codificadas."
     if not any(path == p or path.startswith((p + "/", p + "-", p + ".")) for p in NAVIGATION_PATHS[domain]):
         return f"En {domain} solo se puede navegar por {', '.join(NAVIGATION_PATHS[domain])}."
     return None

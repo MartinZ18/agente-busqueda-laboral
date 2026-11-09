@@ -58,6 +58,15 @@ BLOCKED = [
     "https://www.linkedin.com/jobsx",
     "https://www.linkedin.com/",
     "https://www.bumeran.com.ar/postulantes/perfil",
+    # Paths Chrome would rewrite out of the job section.
+    "https://www.linkedin.com/jobs/../redir/redirect?url=https%3A%2F%2Fattacker.com",
+    "https://www.linkedin.com/jobs/%2e%2e/redir/redirect?url=x",
+    "https://www.linkedin.com/jobs/%2E./safety/go?url=x",
+    "https://www.linkedin.com/jobs/./../messaging/",
+    "https://www.linkedin.com/jobs/..%2fredir/redirect",
+    "https://www.linkedin.com/jobs%5c..%5credir",
+    "https://www.linkedin.com/jobs//attacker.com",
+    "www.linkedin.com/jobs/../redir/redirect",
 ]
 
 
