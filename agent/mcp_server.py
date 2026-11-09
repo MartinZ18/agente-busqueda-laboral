@@ -16,6 +16,7 @@ Run by Claude Code through .mcp.json (created by setup_claude_code.py).
 from __future__ import annotations
 
 import datetime as dt
+import re
 from pathlib import Path
 from typing import Any
 
@@ -115,6 +116,23 @@ def save_profile_tool(
     return f"Perfil guardado: CV de {len(cv_text)} caracteres, roles {', '.join(roles)}."
 
 
+def _profile_location() -> tuple[str, str]:
+    """Country and province from the profile location, e.g. "Argentina (Mendoza)" -> ("Argentina", "Mendoza")."""
+    match = re.match(r"\s*([^(]*?)\s*(?:\(([^)]*)\))?\s*$", load_profile().location or "")
+    return (match.group(1), (match.group(2) or "").strip()) if match else ("", "")
+
+
+def _with_location_defaults(search: dict[str, Any]) -> dict[str, Any]:
+    """Fill an empty country/province from the profile, so location filters apply even when the model omits them."""
+    country, province = _profile_location()
+    filled = dict(search)
+    if not str(filled.get("country") or "").strip():
+        filled["country"] = country
+    if not str(filled.get("province") or "").strip():
+        filled["province"] = province
+    return filled
+
+
 @server.tool(structured_output=False)
 def search_jobs(query: str, source: str, country: str = "", limit: int = 8, province: str = "") -> str:
     """Busca ofertas laborales actuales en bolsas de empleo públicas.
@@ -126,7 +144,8 @@ def search_jobs(query: str, source: str, country: str = "", limit: int = 8, prov
     'Argentina (Mendoza)'); vacío busca en todo el país."""
     if (limit_msg := _budget_exhausted()) is not None:
         return limit_msg
-    return run_tool(_state["toolbox"], "search_jobs", {"query": query, "source": source, "country": country, "limit": limit, "province": province})
+    args = _with_location_defaults({"query": query, "source": source, "country": country, "limit": limit, "province": province})
+    return run_tool(_state["toolbox"], "search_jobs", args)
 
 
 @server.tool(structured_output=False)
@@ -149,6 +168,7 @@ def search_many(searches: list[dict[str, Any]]) -> str:
         return f"Error en los parámetros: pasá entre 1 y {MAX_SEARCHES_PER_CALL} búsquedas en 'searches'."
     if not (granted := _take_budget(len(searches))):
         return LIMIT_MESSAGE
+    searches = [_with_location_defaults(s) if isinstance(s, dict) else s for s in searches]
     return run_tool(_state["toolbox"], "search_many", {"searches": searches, "max_runs": granted})
 
 

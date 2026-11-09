@@ -48,7 +48,7 @@ MIN_RELEVANCE_PCT = 80
 # --------------------------------------------------------------------------- run
 
 
-def run_claude(extra_tools: list[str], out_path: Path) -> None:
+def run_claude(extra_tools: list[str], out_path: Path, clean: bool = False, model: str = "") -> None:
     claude = shutil.which("claude")
     if claude is None:
         sys.exit("No se encontró el ejecutable `claude` en el PATH.")
@@ -59,6 +59,12 @@ def run_claude(extra_tools: list[str], out_path: Path) -> None:
         "--allowedTools", allowed,
         "--output-format", "stream-json", "--verbose",
     ]
+    if clean:
+        # Load only this project's settings, like a fresh install without the developer's
+        # user-level plugins and settings.
+        cmd += ["--setting-sources", "project,local"]
+    if model:
+        cmd += ["--model", model]
     env = {k: v for k, v in os.environ.items() if k != "ANTHROPIC_API_KEY"}
     out_path.parent.mkdir(parents=True, exist_ok=True)
     try:
@@ -388,6 +394,8 @@ def main() -> None:
     ap.add_argument("--from-jsonl", type=Path, help="Analizar una corrida existente sin llamar a claude.")
     ap.add_argument("--review", type=Path, help="review.json con veredictos de relevancia (con --from-jsonl).")
     ap.add_argument("--extra-tools", default="", help="Herramientas extra permitidas, separadas por coma.")
+    ap.add_argument("--clean", action="store_true", help="Cargar solo la configuración del proyecto (como una instalación nueva).")
+    ap.add_argument("--model", default="", help="Modelo para la corrida (por defecto, el de Claude Code).")
     args = ap.parse_args()
     extra = [t.strip() for t in args.extra_tools.split(",") if t.strip()]
     # Extra tools given without the MCP prefix are the ones this server exposes.
@@ -399,7 +407,7 @@ def main() -> None:
     if args.review:
         ap.error("--review requiere --from-jsonl")
     jsonl = RUNS_DIR / f"{dt.datetime.now():%Y-%m-%d-%H%M%S}.jsonl"
-    run_claude(extra, jsonl)
+    run_claude(extra, jsonl, clean=args.clean, model=args.model)
     analyze(jsonl, None, extra)
 
 
