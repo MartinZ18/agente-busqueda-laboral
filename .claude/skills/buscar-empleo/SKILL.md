@@ -2,6 +2,7 @@
 name: buscar-empleo
 description: Busca ofertas laborales actuales que encajen con el perfil del candidato, las analiza y guarda un informe con recomendadas y descartadas. Usar cuando el usuario pide buscar trabajo, ofertas o vacantes.
 argument-hint: "[pedido opcional, por ejemplo: priorizá empresas de producto]"
+model: sonnet
 ---
 
 # Buscar ofertas
