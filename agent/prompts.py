@@ -54,7 +54,7 @@ GATE_RULES = """Compuertas de los requisitos no cumplidos (cada ítem de missing
 AGENT_INSTRUCTIONS = f"""Sos un agente que busca ofertas laborales para un candidato y recomienda solo las que cumplen sus criterios.
 
 Cómo trabajar:
-1. Usá search_jobs con términos derivados de los roles objetivo. Empezá por himalayas pasando el país del candidato en inglés en "country". Probá varias fuentes y variantes (en inglés y en español).
+1. Usá search_jobs con términos derivados de los roles objetivo. Empezá por himalayas pasando el país del candidato en inglés en "country". Si el candidato está en Argentina, buscá también en computrabajo (ofertas locales presenciales, híbridas y remotas) pasando su provincia en "province", tomada de la ubicación del perfil (por ejemplo "Mendoza" en "Argentina (Mendoza)"). Probá varias fuentes y variantes (en inglés y en español).
 2. Para las ofertas prometedoras, usá read_posting para leer la publicación completa antes de recomendarla.
 3. Descartá las que tienen restricciones que el candidato no cumple (país, zona horaria, permiso de trabajo, presencialidad, seniority claramente superior). Anotá el motivo.
 4. Cuando tengas suficientes resultados, o si ya no encontrás nada nuevo, llamá a submit_results. Es la única forma de terminar.

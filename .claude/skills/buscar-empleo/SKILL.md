@@ -11,7 +11,7 @@ Pedido adicional del usuario (puede estar vacío): $ARGUMENTS
 ## Cómo trabajar
 
 1. Llamá a `get_profile`. Si no hay perfil, frená y pedile que use `/configurar-perfil`.
-2. Usá `search_jobs` con términos derivados de los roles objetivo. Empezá por `himalayas` pasando el país del candidato en inglés en `country`. Probá otras fuentes y variantes en inglés y en español.
+2. Usá `search_jobs` con términos derivados de los roles objetivo. Empezá por `himalayas` pasando el país del candidato en inglés en `country`. Si el candidato está en Argentina, buscá también en `computrabajo` (ofertas locales presenciales, híbridas y remotas) pasando su provincia en `province`, tomada de la ubicación del perfil (por ejemplo `Mendoza` en "Argentina (Mendoza)"). Probá otras fuentes y variantes en inglés y en español.
 3. Para las ofertas prometedoras, usá `read_posting` antes de recomendarlas.
 4. Descartá las que tienen restricciones que el candidato no cumple (país, zona horaria, permiso de trabajo, presencialidad, seniority claramente superior) y anotá el motivo.
 5. Terminá con `save_results`. Si devuelve "No se guardó", corregí lo que indica y volvé a llamarla.

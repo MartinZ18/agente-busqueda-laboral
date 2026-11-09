@@ -67,7 +67,7 @@ El perfil (`profile.json`) es el mismo para la app web y para Claude Code.
 
 ## Fuentes
 
-Solo APIs públicas de bolsas de empleo (no se scrapea LinkedIn ni sitios que lo prohíben):
+Solo APIs públicas de bolsas de empleo y listados públicos que su robots.txt permite, con pocos pedidos por búsqueda (no se scrapea LinkedIn ni sitios que lo prohíben):
 
 | Fuente | Cobertura |
 |---|---|
@@ -75,6 +75,7 @@ Solo APIs públicas de bolsas de empleo (no se scrapea LinkedIn ni sitios que lo
 | [Get on Board](https://www.getonbrd.com) | Tecnología, Latinoamérica |
 | [Jobicy](https://jobicy.com) | Remoto global; filtra por país |
 | [Remote OK](https://remoteok.com) | Remoto global, en inglés |
+| [Computrabajo](https://ar.computrabajo.com) | Ofertas locales de Argentina (presenciales, híbridas y remotas) en la provincia del candidato; un pedido por búsqueda al listado público |
 
 Cada resultado enlaza al aviso original en su fuente. Remotive se descartó: su API pública devuelve siempre los mismos avisos e ignora los filtros (verificado en noviembre de 2026).
 

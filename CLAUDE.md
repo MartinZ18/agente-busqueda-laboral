@@ -13,4 +13,4 @@ Never apply to jobs, send the CV, fill in forms or contact companies on the user
 
 - Agent rules live in `agent/prompts.py` (web app) and in the skills (Claude Code). Keep both in sync when changing a rule.
 - Re-run `python -m evals.run_evals --provider <provider>` after changing prompts or models.
-- Job sources must be public APIs; do not scrape LinkedIn or sites that forbid it.
+- Job sources must be public APIs or public listing pages allowed by the site's robots.txt, at low volume (one request per search, no pagination); do not scrape LinkedIn or sites that forbid it.

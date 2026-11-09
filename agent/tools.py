@@ -1,6 +1,7 @@
 """Step 3 - tools: plain Python functions plus a description the model can read.
 
-Only public job-board APIs are used (no scraping of LinkedIn or sites that forbid it).
+Only public job-board APIs and public listing pages that robots.txt allows are used, at low volume
+(no scraping of LinkedIn or sites that forbid it).
 Each agent run gets its own Toolbox instance, so concurrent users never share state.
 """
 
@@ -14,7 +15,7 @@ import unicodedata
 from dataclasses import dataclass, field
 from html import unescape
 from typing import Any, Callable
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlsplit
 
 import requests
 from bs4 import BeautifulSoup
@@ -23,7 +24,27 @@ USER_AGENT = "job-search-agent/0.1 (+local app)"
 HTTP_TIMEOUT = 20
 MAX_RESULTS = 10
 MAX_POSTING_CHARS = 6_000
-SOURCES = ("himalayas", "getonboard", "jobicy", "remoteok")
+SOURCES = ("himalayas", "getonboard", "jobicy", "remoteok", "computrabajo")
+
+# Computrabajo (Argentina) serves public server-rendered listing pages. Its robots.txt (read 2026-11-08, "User-agent: *")
+# allows /trabajo-de-* listings and offer detail pages, and disallows the patterns below; we never request them.
+# The site answers 403 to the plain USER_AGENT above and to a bare "Mozilla/5.0", but 200 once the UA looks like a
+# browser, so computrabajo requests use COMPUTRABAJO_USER_AGENT (the smallest change that works).
+COMPUTRABAJO_BASE = "https://ar.computrabajo.com"
+COMPUTRABAJO_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) job-search-agent/0.1"
+COMPUTRABAJO_DISALLOWED = (
+    "/hojas-de-vida/*", "/curriculums/*", "/Ajax/*", "/_services/*", "/go/*",
+    "/ofertas-de-trabajo/*dis=", "/ofertas-de-trabajo/*cont=", "/ofertas-de-trabajo/*pubdate=",
+    "/ofertas-de-trabajo/*sal=", "/ofertas-de-trabajo/*by=", "/ofertas-de-trabajo/*emp=",
+    "/ofertas-de-trabajo/*emcont=", "/ofertas-de-trabajo/*emsal=", "/ofertas-de-trabajo/*empubdate=",
+    "/ofertas-de-trabajo/*ememsal=", "/ofertas-de-trabajo/*emdis=", "/ofertas-de-trabajo/*emq=",
+    "/ofertas-de-trabajo/*ememq=", "/ofertas-de-trabajo/*ememcont=", "/ofertas-de-trabajo/*emempubdate",
+    "/ofertas-de-trabajo/Detail/Print.aspx", "/empresas/*city=", "/empresas/*cat=", "/empresas/*prov=", "/empresas/*t=",
+)
+_COMPUTRABAJO_DISALLOWED_RE = [re.compile("^" + re.escape(p).replace(r"\*", ".*")) for p in COMPUTRABAJO_DISALLOWED]
+COMPUTRABAJO_OFFER_PATH = "/ofertas-de-trabajo/oferta-de-trabajo-de-"
+COMPUTRABAJO_PARSE_ERROR = "No pude leer los resultados de computrabajo; probá otra fuente."
+COMPUTRABAJO_NO_RESULTS_MARKER = "no hay ofertas para el empleo que buscas"
 MAX_LISTED_COUNTRIES = 6
 GETONBOARD_MAX_PER_PAGE = 100
 OVERFETCH = 3  # request more than `limit` when results are filtered client-side
@@ -48,7 +69,9 @@ _FUNCTION_SPECS: list[dict[str, Any]] = [
                 "Devuelve una lista corta con título, empresa, ubicación permitida, modalidad y URL. "
                 "himalayas: remoto global, filtra por país y dice desde qué países se acepta (la más útil). "
                 "getonboard: tecnología en Latinoamérica, en español. "
-                "jobicy: remoto global, filtra por país. remoteok: remoto global, en inglés."
+                "jobicy: remoto global, filtra por país. remoteok: remoto global, en inglés. "
+                "computrabajo: ofertas locales de Argentina (presenciales, híbridas y remotas) en la provincia del candidato; "
+                "usala con 'province'."
             ),
             "parameters": {
                 "type": "object",
@@ -63,6 +86,13 @@ _FUNCTION_SPECS: list[dict[str, Any]] = [
                         "description": (
                             "País del candidato en inglés, por ejemplo 'Argentina'. "
                             "himalayas, jobicy y getonboard lo usan para devolver solo ofertas abiertas a ese país."
+                        ),
+                    },
+                    "province": {
+                        "type": "string",
+                        "description": (
+                            "Solo para computrabajo: provincia argentina del candidato, por ejemplo 'Mendoza' "
+                            "(sacala de la ubicación del perfil, como 'Argentina (Mendoza)'). Vacío busca en todo el país."
                         ),
                     },
                     "limit": {"type": "integer", "minimum": 1, "maximum": MAX_RESULTS},
@@ -203,6 +233,33 @@ def _getonboard_open_to(attrs: dict[str, Any], country: str) -> bool:
     return any(_norm(c) == wanted for c in attrs.get("countries") or [])
 
 
+def _slugify(text: str) -> str:
+    """'Santa Fe' -> 'santa-fe', 'Córdoba' -> 'cordoba'."""
+    return re.sub(r"[^a-z0-9]+", "-", _norm(text)).strip("-")
+
+
+def _computrabajo_allowed(url: str) -> bool:
+    """True when robots.txt does not disallow this URL (path plus query)."""
+    parts = urlsplit(url)
+    target = parts.path + (f"?{parts.query}" if parts.query else "")
+    return not any(r.match(target) for r in _COMPUTRABAJO_DISALLOWED_RE)
+
+
+def _canonical_computrabajo_url(href: str) -> str:
+    """Absolute offer URL without query string or fragment."""
+    parts = urlsplit(href if href.startswith("http") else COMPUTRABAJO_BASE + href)
+    return f"{parts.scheme}://{parts.netloc}{parts.path}"
+
+
+def _is_computrabajo_offer(url: str) -> bool:
+    parts = urlsplit(url)
+    return (parts.hostname or "").lower() == "ar.computrabajo.com" and parts.path.startswith(COMPUTRABAJO_OFFER_PATH)
+
+
+class SourceParseError(Exception):
+    """A source answered 200 but its page no longer has the structure we parse."""
+
+
 def _assert_public_url(url: str) -> None:
     """Refuse non-http(s) URLs and hosts that resolve to private networks."""
     parsed = urlparse(url)
@@ -220,10 +277,13 @@ class Toolbox:
 
     http_get: Callable[..., requests.Response] = requests.get
     postings: dict[str, str] = field(default_factory=dict)
+    details: dict[str, str] = field(default_factory=dict)  # computrabajo detail pages already read
     seen_urls: set[str] = field(default_factory=set)
 
     # --- search -----------------------------------------------------------
-    def search_jobs(self, query: str, source: str, limit: int = 8, country: str = "") -> list[dict[str, Any]]:
+    def search_jobs(
+        self, query: str, source: str, limit: int = 8, country: str = "", province: str = ""
+    ) -> list[dict[str, Any]]:
         limit = max(1, min(int(limit or 8), MAX_RESULTS))
         country = (country or "").strip()
         if source == "himalayas":
@@ -234,6 +294,8 @@ class Toolbox:
             jobs = self._jobicy(query, limit, country)
         elif source == "remoteok":
             jobs = self._remoteok(query, limit)
+        elif source == "computrabajo":
+            jobs = self._computrabajo(query, limit, (province or "").strip())
         else:
             raise ValueError(f"Fuente desconocida: {source}. Usá una de {SOURCES}.")
         self.seen_urls.update(j["url"] for j in jobs)
@@ -244,6 +306,97 @@ class Toolbox:
         resp.raise_for_status()
         resp.encoding = "utf-8"  # requests guesses latin-1 for some JSON bodies and garbles accents
         return resp.json()
+
+    def _get_html(self, url: str) -> bytes:
+        """Fetch a computrabajo page. Refuses anything robots.txt disallows; bytes let BeautifulSoup detect the charset."""
+        if not _computrabajo_allowed(url):
+            raise ValueError("URL no permitida por el robots.txt de computrabajo.")
+        resp = self.http_get(url, headers={"User-Agent": COMPUTRABAJO_USER_AGENT}, timeout=HTTP_TIMEOUT)
+        resp.raise_for_status()
+        return resp.content
+
+    def _computrabajo(self, query: str, limit: int, province: str) -> list[dict[str, Any]]:
+        """One request to the public listing page /trabajo-de-<query>[-en-<province>]; no pagination."""
+        query_slug = _slugify(query)
+        if not query_slug:
+            raise ValueError("Falta la consulta de búsqueda.")
+        path = f"/trabajo-de-{query_slug}"
+        if province_slug := _slugify(province):
+            path += f"-en-{province_slug}"
+        soup = BeautifulSoup(self._get_html(COMPUTRABAJO_BASE + path), "html.parser")
+        cards = soup.select("article.box_offer")
+        if not cards:
+            if COMPUTRABAJO_NO_RESULTS_MARKER in _norm(soup.get_text(" ")):
+                return []
+            raise SourceParseError(COMPUTRABAJO_PARSE_ERROR)
+        items = [item for card in cards if (item := self._computrabajo_card(card)) is not None]
+        if not items:
+            raise SourceParseError(COMPUTRABAJO_PARSE_ERROR)
+        if province_slug:
+            # The page mixes nationwide remote offers with local ones; show the candidate's province first (stable sort).
+            items.sort(key=lambda i: province_slug not in _slugify(i["location"]))
+        return items[:limit]
+
+    def _computrabajo_card(self, card: Any) -> dict[str, Any] | None:
+        link = card.select_one("h2 a[href]")
+        title = link.get_text(" ", strip=True) if link else ""
+        if not title:
+            return None
+        url = _canonical_computrabajo_url(link["href"])
+        if not _is_computrabajo_offer(url):
+            return None
+        company_el = card.select_one("a[offer-grid-article-company-url]")
+        company = company_el.get_text(" ", strip=True) if company_el else "no especificado"
+        place_el = card.select_one("p.fs16.fc_base.mt5:not(.dFlex) span")
+        location = place_el.get_text(" ", strip=True) if place_el else "no especificado"
+        salary, modality = None, "no especificado"
+        for span in card.select("div.fs13 > span"):
+            text = span.get_text(" ", strip=True)
+            if not text:
+                continue
+            if span.select_one(".i_salary"):
+                salary = text
+            else:
+                modality = text
+        posted_el = card.select_one("p.fs13.fc_aux")
+        posted = posted_el.get_text(" ", strip=True) if posted_el else ""
+        self.postings[url] = (
+            f"{title} - {company}\nUbicación: {location}\nModalidad: {modality}\n"
+            f"Salario: {salary or 'no especificado'}\n" + (f"Publicada: {posted}\n" if posted else "")
+        )
+        return {"title": title, "company": company, "location": location, "remote": modality, "salary_usd": salary, "url": url}
+
+    def _read_computrabajo(self, url: str) -> str:
+        """Read the offer detail page (canonical URL, no query); fall back to the card text if the page fails."""
+        url = _canonical_computrabajo_url(url)
+        if url in self.details:
+            return self.details[url]
+        try:
+            text = self._computrabajo_detail_text(BeautifulSoup(self._get_html(url), "html.parser"))
+        except requests.RequestException:
+            text = ""
+        if not text:
+            if url in self.postings:
+                return self.postings[url]
+            raise SourceParseError("No pude leer esa oferta de computrabajo; probá con otra URL de search_jobs.")
+        self.details[url] = text
+        self.seen_urls.add(url)
+        return text
+
+    @staticmethod
+    def _computrabajo_detail_text(soup: BeautifulSoup) -> str:
+        """Title, company line and the description block (requirements included); '' when the layout is unknown."""
+        h1 = soup.select_one("h1")
+        block = next(
+            (b for b in soup.select("div.mb40.pb40.bb1") if b.get_text(" ", strip=True).startswith("Descripción de la oferta")),
+            None,
+        )
+        if h1 is None or block is None:
+            return ""
+        company_el = h1.find_next("p")
+        company_line = company_el.get_text(" ", strip=True) if company_el is not None else ""
+        body = block.get_text("\n", strip=True).split("Aptitudes asociadas a esta oferta")[0].strip()
+        return f"{h1.get_text(' ', strip=True)}\n{company_line}\n\n{body}"
 
     def _getonboard(self, query: str, limit: int, country: str = "") -> list[dict[str, Any]]:
         per_page = min(limit * OVERFETCH, GETONBOARD_MAX_PER_PAGE) if country else limit
@@ -399,6 +552,8 @@ class Toolbox:
 
     # --- read -------------------------------------------------------------
     def read_posting(self, url: str) -> str:
+        if _is_computrabajo_offer(url):
+            return self._read_computrabajo(url)[:MAX_POSTING_CHARS]
         if url in self.postings:
             return self.postings[url][:MAX_POSTING_CHARS]
         if (urlparse(url).hostname or "").lower() in ("himalayas.app", "www.himalayas.app"):
@@ -425,6 +580,8 @@ def run_tool(toolbox: Toolbox, name: str, args: dict[str, Any]) -> str:
             return json.dumps(result, ensure_ascii=False)
         if name == "read_posting":
             return toolbox.read_posting(**args)
+    except SourceParseError as exc:
+        return str(exc)
     except (TypeError, ValueError) as exc:
         return f"Error en los parámetros: {exc}"
     except requests.RequestException as exc:

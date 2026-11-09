@@ -103,14 +103,17 @@ def save_profile_tool(
 
 
 @server.tool(structured_output=False)
-def search_jobs(query: str, source: str, country: str = "", limit: int = 8) -> str:
+def search_jobs(query: str, source: str, country: str = "", limit: int = 8, province: str = "") -> str:
     """Busca ofertas laborales actuales en bolsas de empleo públicas.
     source: himalayas (remoto global, filtra por país, la más útil), getonboard (tecnología en Latinoamérica),
-    jobicy (remoto global, filtra por país) o remoteok (remoto global, en inglés).
-    country: país del candidato en inglés, por ejemplo 'Argentina'."""
+    jobicy (remoto global, filtra por país), remoteok (remoto global, en inglés) o
+    computrabajo (ofertas locales de Argentina: presenciales, híbridas y remotas, en la provincia del candidato).
+    country: país del candidato en inglés, por ejemplo 'Argentina'.
+    province: solo para computrabajo, la provincia del candidato (de la ubicación del perfil, por ejemplo 'Mendoza' en
+    'Argentina (Mendoza)'); vacío busca en todo el país."""
     if (limit_msg := _budget_exhausted()) is not None:
         return limit_msg
-    return run_tool(_state["toolbox"], "search_jobs", {"query": query, "source": source, "country": country, "limit": limit})
+    return run_tool(_state["toolbox"], "search_jobs", {"query": query, "source": source, "country": country, "limit": limit, "province": province})
 
 
 @server.tool(structured_output=False)

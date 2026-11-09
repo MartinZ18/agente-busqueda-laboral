@@ -7,15 +7,19 @@ Exits non-zero on any failure. A check that ends with nothing to assert on print
 
 from __future__ import annotations
 
+import re
 import sys
 from pathlib import Path
+from urllib.parse import urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
-from agent.tools import GENERIC_ROLE_SYNONYMS, Toolbox  # noqa: E402
+import requests  # noqa: E402
+
+from agent.tools import COMPUTRABAJO_DISALLOWED, GENERIC_ROLE_SYNONYMS, Toolbox, run_tool  # noqa: E402
 
 HIMALAYAS_URL = "https://himalayas.app/companies/concurrences/jobs/ai-full-stack-developer-new-grad"
 UNKNOWN_URL = "https://himalayas.app/companies/nope/jobs/does-not-exist-123"
@@ -24,6 +28,7 @@ passed: list[str] = []
 failed: list[str] = []
 warnings: list[str] = []
 all_items: list[dict] = []  # every search result, for the mojibake check
+requested_urls: list[str] = []  # every URL the computrabajo checks asked for, for the robots check
 
 
 def record(name: str, ok: bool, detail: str = "") -> None:
@@ -134,6 +139,90 @@ def check_himalayas_unknown() -> None:
         record(name, False, f"raised {exc.__class__.__name__}: {exc}")
 
 
+def recording_toolbox() -> Toolbox:
+    """A Toolbox whose HTTP calls are recorded so the robots check can inspect every request URL."""
+    def recorder(url, *args, **kwargs):
+        requested_urls.append(url)
+        return requests.get(url, *args, **kwargs)
+    return Toolbox(http_get=recorder)
+
+
+def computrabajo_search(query: str, province: str, limit: int = 10) -> tuple[Toolbox, list[dict]]:
+    tb = recording_toolbox()
+    items = tb.search_jobs(query, "computrabajo", limit=limit, province=province)
+    all_items.extend(items)
+    print(f"  computrabajo '{query}' province='{province}': {len(items)} items")
+    for it in items:
+        print(f"    - {it['title']} | {it['company']} | {it['remote']} | {it['location']} | {it['salary_usd']}")
+    return tb, items
+
+
+def check_computrabajo_mendoza() -> Toolbox | None:
+    name = "computrabajo 'python' Mendoza: absolute ar.computrabajo.com URLs without query, local or remote"
+    tb, items = computrabajo_search("python", "Mendoza")
+    if not items:
+        no_data(name)
+        return None
+    bad_url = [i["url"] for i in items if not re.fullmatch(r"https://ar\.computrabajo\.com/[^?#\s]+", i["url"])]
+    mendoza = [i for i in items if "mendoza" in i["location"].lower()]
+    # The listing mixes province jobs with nationwide remote ones; anything else would be a filter leak.
+    stray = [i["title"] for i in items if "mendoza" not in i["location"].lower() and "remot" not in i["remote"].lower()]
+    ok = not bad_url and not stray and all(i["title"] and i["company"] for i in items)
+    record(name, ok, f"{len(items)} items, {len(mendoza)} in Mendoza, bad urls: {bad_url}, neither local nor remote: {stray}")
+    return tb
+
+
+def check_computrabajo_nationwide() -> None:
+    name = "computrabajo 'desarrollador' nationwide: at least 3 items"
+    _, items = computrabajo_search("desarrollador", "")
+    record(name, len(items) >= 3, f"{len(items)} items")
+
+
+def check_computrabajo_read(tb: Toolbox | None) -> None:
+    name = "computrabajo read_posting: real description (same and fresh Toolbox), URL in seen_urls"
+    if tb is None:
+        return no_data(name)
+    # Prefer the Mendoza offer (the one that matters to the candidate), else the first result.
+    url = next((u for u in tb.postings if "-en-mendoza-" in u), next(iter(tb.postings)))
+    boilerplate = ("cookies", "Iniciar sesión", "Ver oferta completa")
+    try:
+        same = tb.read_posting(url)
+        fresh_tb = recording_toolbox()
+        fresh = fresh_tb.read_posting(url + "?utm_source=x#frag")  # query/fragment must be stripped before requesting
+        results = []
+        for label, box, text in (("same", tb, same), ("fresh", fresh_tb, fresh)):
+            good = len(text) > 300 and "Descripción de la oferta" in text and not any(b in text for b in boilerplate[:2])
+            results.append((label, good, len(text), url in box.seen_urls))
+        record(name, all(g and seen for _, g, _, seen in results), f"{url} -> {results}")
+        print("  fresh text head:", fresh[:200].replace("\n", " | "))
+    except Exception as exc:  # noqa: BLE001
+        record(name, False, f"raised {exc.__class__.__name__}: {exc}")
+
+
+def check_computrabajo_unknown() -> None:
+    name = "computrabajo unknown province 'zzzz': no exception, empty result or message"
+    try:
+        tb = recording_toolbox()
+        text = run_tool(tb, "search_jobs", {"query": "python", "source": "computrabajo", "province": "zzzz"})
+        record(name, "Traceback" not in text and isinstance(text, str), text[:100])
+    except Exception as exc:  # noqa: BLE001
+        record(name, False, f"raised {exc.__class__.__name__}: {exc}")
+
+
+def check_computrabajo_robots() -> None:
+    name = "computrabajo robots: no requested URL matches a disallowed pattern"
+    if not requested_urls:
+        return no_data(name)
+    patterns = [re.compile("^" + re.escape(p).replace(r"\*", ".*")) for p in COMPUTRABAJO_DISALLOWED]
+    offenders = []
+    for u in requested_urls:
+        parts = urlsplit(u)
+        target = parts.path + (f"?{parts.query}" if parts.query else "")
+        if parts.query or any(r.match(target) for r in patterns):
+            offenders.append(u)
+    record(name, not offenders, f"{len(requested_urls)} requests, offenders: {offenders}")
+
+
 def main() -> int:
     check_getonboard("python", "Argentina")
     check_getonboard("backend junior", "Argentina")
@@ -142,6 +231,12 @@ def main() -> int:
     check_mojibake()
     check_himalayas_read()
     check_himalayas_unknown()
+    tb = check_computrabajo_mendoza()
+    check_computrabajo_nationwide()
+    check_computrabajo_read(tb)
+    check_computrabajo_unknown()
+    check_computrabajo_robots()
+    check_mojibake()
     print(f"\n{len(passed)} passed, {len(failed)} failed, {len(warnings)} SIN DATOS warnings")
     for w in warnings:
         print(f"  SIN DATOS: {w}")
