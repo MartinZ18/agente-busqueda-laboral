@@ -8,12 +8,18 @@ Each agent run gets its own Toolbox instance, so concurrent users never share st
 from __future__ import annotations
 
 import ipaddress
+import datetime as dt
 import json
+import os
 import re
 import socket
+import sys
+import threading
 import unicodedata
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from html import unescape
+from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urlparse, urlsplit
 
@@ -23,7 +29,10 @@ from bs4 import BeautifulSoup
 USER_AGENT = "job-search-agent/0.1 (+local app)"
 HTTP_TIMEOUT = 20
 MAX_RESULTS = 10
-MAX_POSTING_CHARS = 6_000
+MAX_POSTING_CHARS = 2_500  # per posting, after trimming (see trim_posting)
+MAX_RAW_POSTING_CHARS = 60_000  # generic pages are cut before trimming so a huge page stays cheap
+MAX_SEARCHES_PER_CALL = 8
+MAX_URLS_PER_CALL = 6
 SOURCES = ("himalayas", "getonboard", "jobicy", "remoteok", "computrabajo")
 
 # Computrabajo (Argentina) serves public server-rendered listing pages. Its robots.txt (read 2026-11-08, "User-agent: *")
@@ -114,6 +123,67 @@ _FUNCTION_SPECS: list[dict[str, Any]] = [
                 "type": "object",
                 "properties": {"url": {"type": "string", "description": "URL devuelta por search_jobs."}},
                 "required": ["url"],
+                "additionalProperties": False,
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "search_many",
+            "description": (
+                f"Hace hasta {MAX_SEARCHES_PER_CALL} búsquedas en paralelo en una sola llamada (mismas fuentes y parámetros que search_jobs). "
+                "Devuelve los resultados juntos, sin URLs repetidas y con la fuente de cada uno; "
+                "si una búsqueda falla, el error aparece aparte y las demás siguen. "
+                "Preferila a varias llamadas a search_jobs. Cada búsqueda cuenta como una llamada del límite."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "searches": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": MAX_SEARCHES_PER_CALL,
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "query": {"type": "string", "description": "Palabras clave cortas, por ejemplo 'python backend'."},
+                                "source": {"type": "string", "enum": list(SOURCES)},
+                                "country": {"type": "string", "description": "País del candidato en inglés (himalayas, jobicy, getonboard)."},
+                                "province": {"type": "string", "description": "Solo computrabajo: provincia argentina del candidato."},
+                                "limit": {"type": "integer", "minimum": 1, "maximum": MAX_RESULTS},
+                            },
+                            "required": ["query", "source"],
+                            "additionalProperties": False,
+                        },
+                    }
+                },
+                "required": ["searches"],
+                "additionalProperties": False,
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "read_postings",
+            "description": (
+                f"Lee varias publicaciones (hasta {MAX_URLS_PER_CALL}) en una sola llamada, a partir de URLs devueltas por las búsquedas. "
+                "Cada texto va con su URL como encabezado y recortado a lo importante (requisitos, ubicación, salario). "
+                "Cada URL cuenta como una llamada del límite."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "urls": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": MAX_URLS_PER_CALL,
+                        "items": {"type": "string"},
+                        "description": "URLs devueltas por search_jobs o search_many.",
+                    }
+                },
+                "required": ["urls"],
                 "additionalProperties": False,
             },
         },
@@ -271,17 +341,286 @@ def _assert_public_url(url: str) -> None:
             raise ValueError("URL no permitida (red privada).")
 
 
+# --------------------------------------------------------------------------
+# Posting trimming
+# --------------------------------------------------------------------------
+# Heuristic (deterministic, keyword based). A posting that already fits MAX_POSTING_CHARS is returned untouched.
+# Otherwise:
+#   1. The header (text up to the first blank line: title, company, location, seniority, salary) is always kept.
+#   2. The body is read line by line. A short line (<= 6 words, or <= 9 ending in ":"; not a bullet or sentence)
+#      containing a requirements keyword starts a "requirements" section; one containing a boilerplate keyword
+#      (benefits, about us, EEO...) starts a "boilerplate" section that lasts until the next requirements heading.
+#      Requirements keywords win when a heading has both ("Requirements and benefits").
+#   3. Boilerplate lines and any line mentioning equal opportunity / discrimination are dropped.
+#   4. Requirements lines are kept first; the remaining lines (the intro before any heading) fill what is left of the
+#      cap, in their original order. If the result still exceeds the cap it is cut with an ellipsis.
+_REQUIREMENT_HEADINGS = (
+    "requirement", "qualification", "requisito", "must have", "must-have", "nice to have", "nice-to-have", "deseable",
+    "excluyente", "responsibilit", "responsabilidad", "what you", "you will", "you'll", "you have", "you bring", "about you",
+    "who you are", "your profile", "tu perfil", "perfil", "skills", "habilidades", "conocimientos", "experience", "experiencia",
+    "tasks", "tareas", "funciones", "the role", "el puesto", "tech stack", "stack", "tecnolog", "idioma", "language",
+    "ubicacion", "location", "salary", "salario", "seniority", "tus funciones", "lo que buscamos", "buscamos",
+)
+_BOILERPLATE_HEADINGS = (
+    "benefit", "beneficio", "perk", "what we offer", "we offer", "ofrecemos", "about us", "about the company", "about the team",
+    "who we are", "our story", "our mission", "our culture", "our values", "why join", "why work", "sobre nosotros",
+    "quienes somos", "nuestra cultura", "nosotros", "equal opportunity", "eeo", "diversity", "diversidad", "how to apply",
+    "como aplicar", "como postular", "hiring process", "proceso de seleccion", "privacy", "privacidad", "compensation",
+)
+_EEO_RE = re.compile(
+    r"equal[- ]opportunity|\beeo\b|discriminat|reasonable accommodation|igualdad de oportunidades", re.IGNORECASE
+)
+_BULLETS = "-•*·–—"
+
+
+def _heading_kind(line: str) -> str | None:
+    """'req' / 'drop' when the line is a section heading about requirements / boilerplate, else None."""
+    text = line.strip()
+    if not text or len(text) > 70 or text[0] in _BULLETS or text.endswith((".", ",", ";")):
+        return None
+    if len(text.split()) > (9 if text.endswith(":") else 6):
+        return None
+    norm = _norm(text)
+    if any(k in norm for k in _REQUIREMENT_HEADINGS):
+        return "req"
+    if any(k in norm for k in _BOILERPLATE_HEADINGS):
+        return "drop"
+    return None
+
+
+def trim_posting(text: str, cap: int = MAX_POSTING_CHARS) -> str:
+    """Shrink a posting to about `cap` chars keeping header and requirements; see the heuristic above."""
+    text = text.strip()
+    if len(text) <= cap:
+        return text
+    head, sep, body = text.partition("\n\n")
+    if not sep or len(head) > 600:
+        head, body = "", text
+    head = head[:cap]
+    budget = cap - len(head) - (2 if head else 0)
+    section = "neutral"
+    kept: list[tuple[str, str]] = []  # (kind, line) in original order, boilerplate already removed
+    for raw in body.splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        if kind := _heading_kind(line):
+            section = "req" if kind == "req" else "drop"
+        if section == "drop" or _EEO_RE.search(line):
+            continue
+        kept.append((section, line))
+    required = sum(len(line) + 1 for kind, line in kept if kind == "req")
+    spare = budget - required
+    chosen: list[str] = []
+    for kind, line in kept:
+        if kind == "req":
+            chosen.append(line)
+        elif spare >= len(line) + 1:
+            chosen.append(line)
+            spare -= len(line) + 1
+        else:
+            spare = -1  # the intro is cut at the first line that does not fit
+    text_body = "\n".join(chosen)
+    if not text_body:
+        text_body = body
+    if len(text_body) > budget:
+        text_body = text_body[: max(budget - 1, 0)].rstrip() + "…"
+    return f"{head}\n\n{text_body}" if head else text_body
+
+
+# --------------------------------------------------------------------------
+# Output helpers
+# --------------------------------------------------------------------------
+def _compact(value: Any) -> Any:
+    """Drop null/empty fields from dicts (recursively) so tool output spends no tokens on them."""
+    if isinstance(value, dict):
+        return {k: _compact(v) for k, v in value.items() if v not in (None, "", [], {})}
+    if isinstance(value, list):
+        return [_compact(v) for v in value]
+    return value
+
+
+def _dumps(value: Any) -> str:
+    return json.dumps(_compact(value), ensure_ascii=False, separators=(",", ":"))
+
+
+def _tool_error(exc: Exception) -> str | None:
+    """Model-facing message for the errors a tool may legitimately raise; None for anything unexpected."""
+    if isinstance(exc, SourceParseError):
+        return str(exc)
+    if isinstance(exc, (TypeError, ValueError)):
+        return f"Error en los parámetros: {exc}"
+    if isinstance(exc, requests.RequestException):
+        status = getattr(getattr(exc, "response", None), "status_code", None)
+        detail = f"La fuente respondió {status}" if status else exc.__class__.__name__
+        return f"Error de red al consultar la fuente: {detail}"
+    return None
+
+
+# --------------------------------------------------------------------------
+# History of postings already seen (resultados/historial.json)
+# --------------------------------------------------------------------------
+_history_lock = threading.Lock()
+
+
+class History:
+    """url -> {first_seen, title, company, last_decision, reason?}. A missing or corrupt file never breaks a search.
+
+    MCP uses stdio for the protocol, so everything is logged to stderr, never stdout.
+    """
+
+    def __init__(self, path: Path | str):
+        self.path = Path(path)
+
+    def load(self) -> dict[str, dict[str, Any]]:
+        try:
+            raw = self.path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return {}
+        except OSError as exc:
+            print(f"historial: no se pudo leer {self.path}: {exc}", file=sys.stderr)
+            return {}
+        try:
+            data = json.loads(raw)
+            if not isinstance(data, dict):
+                raise ValueError("no es un objeto")
+        except (json.JSONDecodeError, ValueError) as exc:
+            self._set_aside(exc)
+            return {}
+        return {url: entry for url, entry in data.items() if isinstance(entry, dict)}
+
+    def _set_aside(self, exc: Exception) -> None:
+        """Keep the unreadable file under another name instead of overwriting it later."""
+        stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+        target = self.path.with_name(f"{self.path.stem}.corrupt-{stamp}{self.path.suffix}")
+        try:
+            os.replace(self.path, target)
+            print(f"historial: {self.path.name} está corrupto ({exc}); se guardó como {target.name} y se empieza de cero.", file=sys.stderr)
+        except OSError as os_exc:
+            print(f"historial: {self.path.name} está corrupto ({exc}) y no se pudo apartar: {os_exc}", file=sys.stderr)
+
+    def annotate(self, items: list[dict[str, Any]]) -> None:
+        """Add "ya_vista": "<first seen date> (recomendada|descartada)" to items whose URL is in the history."""
+        if not items:
+            return
+        with _history_lock:
+            history = self.load()
+        for item in items:
+            entry = history.get(item.get("url") or "")
+            if entry:
+                label = "recomendada" if entry.get("last_decision") == "recommended" else "descartada"
+                item["ya_vista"] = f"{entry.get('first_seen', '?')} ({label})"
+
+    def record(self, recommended: list[dict[str, Any]], discarded: list[dict[str, Any]], when: dt.datetime) -> None:
+        """Merge one saved report into the file. Failures are logged; they never fail the save."""
+        try:
+            with _history_lock:
+                history = self.load()
+                today = when.date().isoformat()
+                for decision, entries in (("recommended", recommended), ("discarded", discarded)):
+                    for entry in entries:
+                        url = entry.get("url")
+                        if not url:
+                            continue
+                        old = history.get(url, {})
+                        new = {
+                            "first_seen": old.get("first_seen", today),
+                            "title": entry.get("title") or old.get("title", ""),
+                            "company": entry.get("company") or old.get("company", ""),
+                            "last_decision": decision,
+                        }
+                        if decision == "discarded" and entry.get("reason"):
+                            new["reason"] = entry["reason"]
+                        history[url] = new
+                self.path.parent.mkdir(parents=True, exist_ok=True)
+                tmp = self.path.with_name(self.path.name + ".tmp")
+                tmp.write_text(json.dumps(history, ensure_ascii=False, indent=1), encoding="utf-8")
+                os.replace(tmp, self.path)
+        except OSError as exc:
+            print(f"historial: no se pudo actualizar {self.path}: {exc}", file=sys.stderr)
+
+
 @dataclass
 class Toolbox:
-    """Per-run tool state: descriptions already fetched by search, keyed by URL."""
+    """Per-run tool state: descriptions already fetched by search, keyed by URL.
+
+    search_many/read_postings run several workers on one Toolbox: every write to the shared dicts and the
+    seen-URL set goes through `_lock`.
+    """
 
     http_get: Callable[..., requests.Response] = requests.get
     postings: dict[str, str] = field(default_factory=dict)
     details: dict[str, str] = field(default_factory=dict)  # computrabajo detail pages already read
     seen_urls: set[str] = field(default_factory=set)
+    history_path: Path | None = None  # resultados/historial.json in Claude Code mode; None disables "ya_vista"
+    _lock: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False, compare=False)
+
+    def _store_posting(self, url: str, text: str) -> None:
+        with self._lock:
+            self.postings[url] = text
 
     # --- search -----------------------------------------------------------
     def search_jobs(
+        self, query: str, source: str, limit: int = 8, country: str = "", province: str = ""
+    ) -> list[dict[str, Any]]:
+        jobs = self._search_one(query, source, limit, country, province)
+        self._mark_seen_before(jobs)
+        return jobs
+
+    def _mark_seen_before(self, items: list[dict[str, Any]]) -> None:
+        if self.history_path is not None:
+            History(self.history_path).annotate(items)
+
+    def search_many(self, searches: list[dict[str, Any]], max_runs: int | None = None) -> dict[str, Any]:
+        """Run several searches concurrently and merge them (dedup by URL, tagged with their source).
+
+        `max_runs` is the budget left: only the first `max_runs` searches run and the rest are listed under "omitidas".
+        One failing search is reported under "errores" and does not stop the others.
+        """
+        if not isinstance(searches, list) or not searches:
+            raise ValueError("searches debe ser una lista con al menos una búsqueda.")
+        if len(searches) > MAX_SEARCHES_PER_CALL:
+            raise ValueError(f"Máximo {MAX_SEARCHES_PER_CALL} búsquedas por llamada; recibí {len(searches)}.")
+        runnable = searches if max_runs is None else searches[: max(max_runs, 0)]
+        skipped = searches[len(runnable):]
+
+        def label(spec: Any) -> str:
+            return f"{spec.get('source')} '{spec.get('query')}'" if isinstance(spec, dict) else repr(spec)[:40]
+
+        def run_one(spec: Any) -> tuple[str, list[dict[str, Any]] | None, str | None]:
+            try:
+                if not isinstance(spec, dict):
+                    raise ValueError("cada búsqueda debe ser un objeto con query y source.")
+                return label(spec), self._search_one(**spec), None
+            except Exception as exc:  # noqa: BLE001 - one search must never take the others down
+                return label(spec), None, _tool_error(exc) or f"Error inesperado: {exc.__class__.__name__}"
+
+        with ThreadPoolExecutor(max_workers=max(len(runnable), 1)) as pool:
+            outcomes = list(pool.map(run_one, runnable))
+
+        results: list[dict[str, Any]] = []
+        errors: list[str] = []
+        empty: list[str] = []
+        seen: set[str] = set()
+        for spec, (name, jobs, error) in zip(runnable, outcomes):
+            if error is not None:
+                errors.append(f"{name}: {error}")
+            elif not jobs:
+                empty.append(name)
+            else:
+                for job in jobs:
+                    if job["url"] and job["url"] in seen:
+                        continue
+                    seen.add(job["url"])
+                    results.append({"source": spec["source"], **job})
+        self._mark_seen_before(results)
+        out: dict[str, Any] = {"resultados": results, "errores": errors, "sin_resultados": empty}
+        if skipped:
+            out["omitidas"] = [label(s) for s in skipped]
+            out["aviso"] = "Se omitieron esas búsquedas por el límite de llamadas de la ronda."
+        return out
+
+    def _search_one(
         self, query: str, source: str, limit: int = 8, country: str = "", province: str = ""
     ) -> list[dict[str, Any]]:
         limit = max(1, min(int(limit or 8), MAX_RESULTS))
@@ -298,7 +637,8 @@ class Toolbox:
             jobs = self._computrabajo(query, limit, (province or "").strip())
         else:
             raise ValueError(f"Fuente desconocida: {source}. Usá una de {SOURCES}.")
-        self.seen_urls.update(j["url"] for j in jobs)
+        with self._lock:
+            self.seen_urls.update(j["url"] for j in jobs)
         return jobs
 
     def _get_json(self, url: str, params: dict[str, Any] | None = None) -> Any:
@@ -360,9 +700,10 @@ class Toolbox:
                 modality = text
         posted_el = card.select_one("p.fs13.fc_aux")
         posted = posted_el.get_text(" ", strip=True) if posted_el else ""
-        self.postings[url] = (
+        self._store_posting(
+            url,
             f"{title} - {company}\nUbicación: {location}\nModalidad: {modality}\n"
-            f"Salario: {salary or 'no especificado'}\n" + (f"Publicada: {posted}\n" if posted else "")
+            f"Salario: {salary or 'no especificado'}\n" + (f"Publicada: {posted}\n" if posted else ""),
         )
         return {"title": title, "company": company, "location": location, "remote": modality, "salary_usd": salary, "url": url}
 
@@ -379,8 +720,9 @@ class Toolbox:
             if url in self.postings:
                 return self.postings[url]
             raise SourceParseError("No pude leer esa oferta de computrabajo; probá con otra URL de search_jobs.")
-        self.details[url] = text
-        self.seen_urls.add(url)
+        with self._lock:
+            self.details[url] = text
+            self.seen_urls.add(url)
         return text
 
     @staticmethod
@@ -416,9 +758,10 @@ class Toolbox:
             body = "\n\n".join(
                 _clean_html(a.get(k, "")) for k in ("description", "functions", "desirable", "benefits")
             )
-            self.postings[url] = (
+            self._store_posting(
+                url,
                 f"{a.get('title')} - {company}\nPaíses: {', '.join(a.get('countries') or []) or 'no especificado'}\n"
-                f"Modalidad remota: {a.get('remote_modality')} | Zona remota: {a.get('remote_zone') or '-'}\n\n{body}"
+                f"Modalidad remota: {a.get('remote_modality')} | Zona remota: {a.get('remote_zone') or '-'}\n\n{body}",
             )
             out.append(
                 {
@@ -449,10 +792,11 @@ class Toolbox:
             if j.get("minSalary")
             else None
         )
-        self.postings[url] = (
+        self._store_posting(
+            url,
             f"{j.get('title')} - {j.get('companyName')}\n"
             f"Países aceptados: {allowed}\nSeniority: {', '.join(j.get('seniority') or []) or 'no especificado'}\n"
-            f"Salario: {salary or 'no especificado'}\n\n{_clean_html(j.get('description', ''))}"
+            f"Salario: {salary or 'no especificado'}\n\n{_clean_html(j.get('description', ''))}",
         )
         return {
             "title": j.get("title"),
@@ -483,7 +827,8 @@ class Toolbox:
                 guid = j.get("guid") or ""
                 if guid.rstrip("/") == target:
                     self._himalayas_item(j, "")
-                    self.seen_urls.add(guid)
+                    with self._lock:
+                        self.seen_urls.add(guid)
                     return guid
         return None
 
@@ -504,10 +849,11 @@ class Toolbox:
             if not _matches_terms(f"{unescape(j.get('jobTitle') or '')} {industry}", terms):
                 continue
             url = j.get("url", "")
-            self.postings[url] = (
+            self._store_posting(
+                url,
                 f"{j.get('jobTitle')} - {j.get('companyName')}\n"
                 f"Ubicación aceptada: {j.get('jobGeo') or 'no especificado'}\n"
-                f"Nivel: {j.get('jobLevel') or 'no especificado'}\n\n{_clean_html(j.get('jobDescription', ''))}"
+                f"Nivel: {j.get('jobLevel') or 'no especificado'}\n\n{_clean_html(j.get('jobDescription', ''))}",
             )
             out.append(
                 {
@@ -532,9 +878,10 @@ class Toolbox:
             if not _matches_terms(haystack, terms):
                 continue
             url = j.get("url", "")
-            self.postings[url] = (
+            self._store_posting(
+                url,
                 f"{j.get('position')} - {j.get('company')}\n"
-                f"Ubicación: {j.get('location') or 'no especificado'}\n\n{_clean_html(j.get('description', ''))}"
+                f"Ubicación: {j.get('location') or 'no especificado'}\n\n{_clean_html(j.get('description', ''))}",
             )
             out.append(
                 {
@@ -549,13 +896,16 @@ class Toolbox:
             if len(out) >= limit:
                 break
         return out
-
     # --- read -------------------------------------------------------------
     def read_posting(self, url: str) -> str:
+        """Posting text trimmed to MAX_POSTING_CHARS (see trim_posting)."""
+        return trim_posting(self._read_raw(url))
+
+    def _read_raw(self, url: str) -> str:
         if _is_computrabajo_offer(url):
-            return self._read_computrabajo(url)[:MAX_POSTING_CHARS]
+            return self._read_computrabajo(url)
         if url in self.postings:
-            return self.postings[url][:MAX_POSTING_CHARS]
+            return self.postings[url]
         if (urlparse(url).hostname or "").lower() in ("himalayas.app", "www.himalayas.app"):
             resolved = self._resolve_himalayas(url)
             if resolved is None:
@@ -563,11 +913,40 @@ class Toolbox:
                     "No pude encontrar esa oferta de himalayas (la página directa no se puede leer y puede haber expirado). "
                     "Hacé primero una búsqueda con source=himalayas y leé una URL del resultado."
                 )
-            return self.postings[resolved][:MAX_POSTING_CHARS]
+            return self.postings[resolved]
         _assert_public_url(url)
         resp = self.http_get(url, headers={"User-Agent": USER_AGENT}, timeout=HTTP_TIMEOUT)
         resp.raise_for_status()
-        return _clean_html(resp.text)[:MAX_POSTING_CHARS]
+        return _clean_html(resp.text)[:MAX_RAW_POSTING_CHARS]
+
+    def read_postings(self, urls: list[str], max_runs: int | None = None) -> str:
+        """Read several postings concurrently: one '## <url>' section each, in the order given.
+
+        `max_runs` is the budget left: only the first `max_runs` URLs are read and the rest are listed as omitted.
+        A URL that fails gets its error message as the section text; the others are unaffected.
+        """
+        if not isinstance(urls, list) or not urls or not all(isinstance(u, str) and u.strip() for u in urls):
+            raise ValueError("urls debe ser una lista con al menos una URL.")
+        urls = list(dict.fromkeys(u.strip() for u in urls))
+        if len(urls) > MAX_URLS_PER_CALL:
+            raise ValueError(f"Máximo {MAX_URLS_PER_CALL} URLs por llamada; recibí {len(urls)}.")
+        runnable = urls if max_runs is None else urls[: max(max_runs, 0)]
+        skipped = urls[len(runnable):]
+
+        def read_one(url: str) -> str:
+            try:
+                return self.read_posting(url)
+            except Exception as exc:  # noqa: BLE001 - one bad URL must not hide the other postings
+                return _tool_error(exc) or f"Error inesperado: {exc.__class__.__name__}"
+
+        with ThreadPoolExecutor(max_workers=max(len(runnable), 1)) as pool:
+            texts = list(pool.map(read_one, runnable))
+        sections = [f"## {url}\n{text}" for url, text in zip(runnable, texts)]
+        if skipped:
+            sections.append(
+                "Omitidas por el límite de llamadas de la ronda (no se leyeron): " + ", ".join(skipped)
+            )
+        return "\n\n".join(sections)
 
 
 def run_tool(toolbox: Toolbox, name: str, args: dict[str, Any]) -> str:
@@ -577,15 +956,13 @@ def run_tool(toolbox: Toolbox, name: str, args: dict[str, Any]) -> str:
             result: Any = toolbox.search_jobs(**args)
             if not result:
                 return "Sin resultados. Probá otras palabras clave u otra fuente."
-            return json.dumps(result, ensure_ascii=False)
+            return _dumps(result)
+        if name == "search_many":
+            return _dumps(toolbox.search_many(**args))
         if name == "read_posting":
             return toolbox.read_posting(**args)
-    except SourceParseError as exc:
-        return str(exc)
-    except (TypeError, ValueError) as exc:
-        return f"Error en los parámetros: {exc}"
-    except requests.RequestException as exc:
-        status = getattr(getattr(exc, "response", None), "status_code", None)
-        detail = f"La fuente respondió {status}" if status else exc.__class__.__name__
-        return f"Error de red al consultar la fuente: {detail}"
+        if name == "read_postings":
+            return toolbox.read_postings(**args)
+    except (SourceParseError, TypeError, ValueError, requests.RequestException) as exc:
+        return _tool_error(exc) or str(exc)
     return f"Herramienta no permitida: {name}"

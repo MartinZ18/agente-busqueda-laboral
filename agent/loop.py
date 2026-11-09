@@ -23,7 +23,7 @@ from .prompts import AGENT_INSTRUCTIONS, MATCH_INSTRUCTIONS, MATCH_SCHEMA, build
 from .tools import TOOL_SCHEMAS, Toolbox, run_tool
 
 # Step 5: the only actions the agent can take. There is no "apply" or "send CV" tool.
-ALLOWED_TOOLS = frozenset({"search_jobs", "read_posting", "submit_results"})
+ALLOWED_TOOLS = frozenset({"search_jobs", "search_many", "read_posting", "read_postings", "submit_results"})
 DEFAULT_MAX_TURNS = 12
 WRAP_UP_TURNS = 3  # the model is told to wrap up when this many turns remain
 VERDICTS = {"encaja", "encaja_parcial", "no_encaja"}
@@ -104,7 +104,7 @@ def _validate_submission(args: dict[str, Any], seen_urls: set[str]) -> str | Non
         if not isinstance(rec, dict) or not rec.get("url"):
             return "Cada recomendación necesita una url."
         if rec["url"] not in seen_urls:
-            return f"La URL {rec['url']} no fue devuelta por search_jobs. No inventes URLs."
+            return f"La URL {rec['url']} no fue devuelta por una búsqueda. No inventes URLs."
         if not isinstance(rec.get("score"), int):
             return "score debe ser un entero."
         if (gate_error := _validate_gates(rec)) is not None:

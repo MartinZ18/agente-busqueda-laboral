@@ -29,7 +29,9 @@ MCP_PREFIX = "mcp__busqueda-laboral__"
 ALLOWED_TOOLS = [
     MCP_PREFIX + "get_profile",
     MCP_PREFIX + "search_jobs",
+    MCP_PREFIX + "search_many",
     MCP_PREFIX + "read_posting",
+    MCP_PREFIX + "read_postings",
     MCP_PREFIX + "save_results",
     "Skill",
 ]
@@ -138,6 +140,8 @@ def collect_searches(calls: list[dict]) -> tuple[list[dict], set[str]]:
                 data = json.loads(call["result"])
             except (json.JSONDecodeError, TypeError):
                 continue
+            if isinstance(data, dict):  # search_many: {"resultados": [...], "errores": [...], ...}
+                data = data.get("resultados")
             if not isinstance(data, list):
                 continue
             args = call["input"]
@@ -159,6 +163,10 @@ def collect_searches(calls: list[dict]) -> tuple[list[dict], set[str]]:
             url = call["input"].get("url")
             if url:
                 known.add(url)
+        elif name == "read_postings":
+            urls = call["input"].get("urls")
+            if isinstance(urls, list):
+                known.update(u for u in urls if isinstance(u, str) and u)
     return items, known
 
 
@@ -173,6 +181,13 @@ def collect_sources(calls: list[dict]) -> set[str]:
                 sources.add(src.lower())
             elif isinstance(args.get("sources"), list):
                 sources.update(str(s).lower() for s in args["sources"])
+            # search_many: each search in the list names its own source.
+            if isinstance(args.get("searches"), list):
+                sources.update(
+                    str(item["source"]).lower()
+                    for item in args["searches"]
+                    if isinstance(item, dict) and isinstance(item.get("source"), str) and item["source"]
+                )
         elif name == "register_browser_posting" and args.get("url"):
             sources.add(_domain(args["url"]))
     return sources
@@ -305,6 +320,9 @@ def analyze(jsonl: Path, review_in: Path | None, extra_tools: list[str]) -> Path
     row("Cobertura: fuente local (computrabajo)", "sí" if has_local else "no", "sí", has_local)
     row("Cobertura: linkedin", "sí" if has_linkedin else "no", "sí", has_linkedin)
 
+    # Reuse this run's review file when it already exists, so re-analysis keeps the judged relevance.
+    if review_in is None and review_out.exists():
+        review_in = review_out
     review_src = review_in or review_out
     if review_in is not None:
         rel, judged = relevance_from_review(review_in)

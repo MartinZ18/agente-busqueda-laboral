@@ -115,12 +115,19 @@ async def run() -> None:
 
 
 def main() -> int:
+    # save_results updates the search history; keep the user's history untouched.
+    history = ROOT / "resultados" / "historial.json"
+    backup = history.read_bytes() if history.exists() else None
     try:
         asyncio.run(run())
     finally:
         for path in created_reports:
             print(f"Borrando informe creado por este test: {path}")
             path.unlink(missing_ok=True)
+        if backup is None:
+            history.unlink(missing_ok=True)
+        else:
+            history.write_bytes(backup)
     print(f"\n{len(failed)} falla(s)" + (": " + ", ".join(failed) if failed else ""))
     return 1 if failed else 0
 

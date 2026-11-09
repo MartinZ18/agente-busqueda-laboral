@@ -87,7 +87,7 @@ Cada archivo corresponde a un concepto de un agente:
 |---|---|---|
 | 1. Una llamada | `agent/loop.py` → `match_posting` | CV + una oferta → veredicto en JSON validado |
 | 2. Instrucciones y contexto | `agent/prompts.py` | Instrucciones fijas (cómo trabajar) separadas del perfil del usuario (qué saber) |
-| 3. Tools | `agent/tools.py` | `search_jobs` y `read_posting`, con su descripción y parámetros para el modelo |
+| 3. Tools | `agent/tools.py` | `search_jobs`, `search_many`, `read_posting` y `read_postings`, con su descripción y parámetros para el modelo. `resultados/historial.json` guarda lo ya visto y marca esas ofertas con `ya_vista` |
 | 4. Loop | `agent/loop.py` → `run_agent` | El modelo pide una tool, el código la ejecuta y le devuelve el resultado hasta que entrega |
 | 5. Límites | `agent/loop.py` | Límite de turnos en código, lista cerrada de tools (no existe "postular"), URLs verificadas, contexto acotado |
 

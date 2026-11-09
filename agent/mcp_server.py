@@ -4,7 +4,8 @@ In this mode Claude Code is the model and runs the loop, using the user's own Cl
 subscription, so no API key is needed. This server keeps the limits in code:
 - only search/read/save actions exist (no "apply" or "send CV"),
 - a budget of tool calls per search round,
-- results are only saved when every recommended URL came from search_jobs.
+- results are only saved when every recommended URL came from a search tool,
+- every saved report also updates resultados/historial.json so later runs can mark postings already seen.
 
 One server process serves one Claude Code session on the user's machine, so the
 module-level state below belongs to that single user.
@@ -23,7 +24,7 @@ from mcp.server.mcpserver import MCPServer
 from .loop import _validate_submission
 from .profile import Profile, cv_text_from_upload, load_profile, save_profile
 from .prompts import build_context
-from .tools import Toolbox, run_tool
+from .tools import MAX_SEARCHES_PER_CALL, MAX_URLS_PER_CALL, History, Toolbox, run_tool
 
 PROJECT_DIR = Path(__file__).resolve().parent.parent
 RESULTS_DIR = PROJECT_DIR / "resultados"
@@ -39,17 +40,29 @@ server = MCPServer(
     ),
 )
 
-_state: dict[str, Any] = {"toolbox": Toolbox(), "calls": 0}
+HISTORY_PATH = RESULTS_DIR / "historial.json"
+LIMIT_MESSAGE = (
+    f"Límite alcanzado: ya se hicieron {MAX_CALLS_PER_SEARCH} búsquedas y lecturas en esta ronda. "
+    "No busques más: llamá a save_results con lo que tengas."
+)
+
+
+def _new_toolbox() -> Toolbox:
+    return Toolbox(history_path=HISTORY_PATH)
+
+
+_state: dict[str, Any] = {"toolbox": _new_toolbox(), "calls": 0}
+
+
+def _take_budget(wanted: int) -> int:
+    """Reserve up to `wanted` calls of the round's budget; returns how many were granted (0 when exhausted)."""
+    granted = max(0, min(wanted, MAX_CALLS_PER_SEARCH - _state["calls"]))
+    _state["calls"] += granted
+    return granted
 
 
 def _budget_exhausted() -> str | None:
-    if _state["calls"] >= MAX_CALLS_PER_SEARCH:
-        return (
-            f"Límite alcanzado: ya se hicieron {MAX_CALLS_PER_SEARCH} búsquedas y lecturas en esta ronda. "
-            "No busques más: llamá a save_results con lo que tengas."
-        )
-    _state["calls"] += 1
-    return None
+    return None if _take_budget(1) else LIMIT_MESSAGE
 
 
 @server.tool(structured_output=False)
@@ -124,6 +137,36 @@ def read_posting(url: str) -> str:
     return run_tool(_state["toolbox"], "read_posting", {"url": url})
 
 
+@server.tool(structured_output=False)
+def search_many(searches: list[dict[str, Any]]) -> str:
+    """Hace hasta 8 búsquedas en paralelo en una sola llamada y devuelve los resultados juntos, sin URLs repetidas y con la fuente de cada uno.
+    searches: [{query, source, country?, province?, limit?}] con los mismos significados que en search_jobs
+    (source: himalayas, getonboard, jobicy, remoteok o computrabajo; province solo para computrabajo).
+    Si una búsqueda falla, su error aparece en "errores" y las demás siguen. Cada búsqueda cuenta como una llamada del límite
+    de la ronda: si no alcanzan, se hacen las primeras y el resto aparece en "omitidas".
+    "ya_vista" marca ofertas de corridas anteriores (con su fecha y si fueron recomendadas o descartadas)."""
+    if not isinstance(searches, list) or not 1 <= len(searches) <= MAX_SEARCHES_PER_CALL:
+        return f"Error en los parámetros: pasá entre 1 y {MAX_SEARCHES_PER_CALL} búsquedas en 'searches'."
+    if not (granted := _take_budget(len(searches))):
+        return LIMIT_MESSAGE
+    return run_tool(_state["toolbox"], "search_many", {"searches": searches, "max_runs": granted})
+
+
+@server.tool(structured_output=False)
+def read_postings(urls: list[str]) -> str:
+    """Lee hasta 6 publicaciones en una sola llamada, a partir de URLs devueltas por search_jobs o search_many.
+    Cada texto va bajo un encabezado '## <url>', recortado a lo importante (requisitos, ubicación, salario).
+    Cada URL cuenta como una llamada del límite de la ronda."""
+    if not isinstance(urls, list) or not 1 <= len(urls) <= MAX_URLS_PER_CALL:
+        return f"Error en los parámetros: pasá entre 1 y {MAX_URLS_PER_CALL} URLs en 'urls'."
+    unique = list(dict.fromkeys(u.strip() for u in urls if isinstance(u, str) and u.strip()))
+    if not unique:
+        return "Error en los parámetros: urls debe tener al menos una URL."
+    if not (granted := _take_budget(len(unique))):
+        return LIMIT_MESSAGE
+    return run_tool(_state["toolbox"], "read_postings", {"urls": unique, "max_runs": granted})
+
+
 def _render_report(args: dict[str, Any], when: dt.datetime) -> str:
     lines = [f"# Búsqueda del {when:%d/%m/%Y %H:%M}", "", f"## Recomendadas ({len(args['recommended'])})", ""]
     for rec in sorted(args["recommended"], key=lambda r: -r.get("score", 0)):
@@ -157,7 +200,8 @@ def save_results(recommended: list[dict[str, Any]], discarded: list[dict[str, An
     RESULTS_DIR.mkdir(exist_ok=True)
     path = RESULTS_DIR / f"busqueda-{when:%Y-%m-%d-%H%M%S}.md"
     path.write_text(_render_report(args, when), encoding="utf-8")
-    _state["toolbox"] = Toolbox()
+    History(HISTORY_PATH).record(recommended, discarded, when)
+    _state["toolbox"] = _new_toolbox()
     _state["calls"] = 0
     return f"Informe guardado en {path}. Se reinició el contador para la próxima búsqueda."
 
