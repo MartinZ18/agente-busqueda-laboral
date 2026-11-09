@@ -299,6 +299,20 @@ def _norm(text: str) -> str:
     return "".join(c for c in unicodedata.normalize("NFKD", text.lower()) if not unicodedata.combining(c)).strip()
 
 
+_OPEN_LOCATION_WORDS = ("anywhere", "worldwide", "global", "latam", "latin america", "south america", "americas")
+# Titles that lock the offer to another region ("APAC Python", "Backend Engineer (US only)").
+_REGION_LOCKED_TITLE_RE = re.compile(r"\b(?:apac|emea|us only|usa only|uk only|eu only|europe only)\b")
+
+
+def _remoteok_open_to(location: str, country: str) -> bool:
+    """remoteok's location is free text. With a candidate country, keep offers with no location, an open one
+    ("Anywhere", "LATAM") or one naming the country; drop ones tied elsewhere ("APAC", "Madrid", "Toronto")."""
+    loc = _norm(location)
+    if not country or not loc or loc == "no especificado":
+        return True
+    return _norm(country) in loc or any(w in loc for w in _OPEN_LOCATION_WORDS)
+
+
 def _getonboard_open_to(attrs: dict[str, Any], country: str) -> bool:
     """Fully remote jobs are open to everyone. Any other modality (remote_local lists
     countries=['Remote'] without naming where) must name the candidate country."""
@@ -664,7 +678,7 @@ class Toolbox:
         elif source == "jobicy":
             jobs = self._jobicy(query, limit, country)
         elif source == "remoteok":
-            jobs = self._remoteok(query, limit)
+            jobs = self._remoteok(query, limit, country)
         elif source == "computrabajo":
             jobs = self._computrabajo(query, limit, (province or "").strip())
         else:
@@ -905,7 +919,7 @@ class Toolbox:
             )
         return out
 
-    def _remoteok(self, query: str, limit: int) -> list[dict[str, Any]]:
+    def _remoteok(self, query: str, limit: int, country: str = "") -> list[dict[str, Any]]:
         tags, terms = _query_keywords(query)
         tag = re.sub(r"[^a-z0-9-]", "", tags[0]) if tags else ""
         data = self._get_json("https://remoteok.com/api", {"tag": tag or "dev"})
@@ -913,6 +927,10 @@ class Toolbox:
         for j in data[1:]:  # first element is a legal notice
             # Title only: remoteok tags are broad ("python" on Solutions Engineer / Account Manager posts).
             if not _matches_terms(j.get("position", ""), terms):
+                continue
+            if not _remoteok_open_to(j.get("location") or "", country):
+                continue
+            if country and _REGION_LOCKED_TITLE_RE.search(_norm(j.get("position", ""))):
                 continue
             url = j.get("url", "")
             self._store_posting(
