@@ -123,6 +123,9 @@ def check_himalayas_read() -> None:
         else:
             expected = "Concurrences"
         ok = expected in text and url in tb.seen_urls and url in tb.postings
+        if expected == "Concurrences":
+            # The language requirement sits in a closing paragraph; trimming must not drop it (fail/flag gates).
+            ok = ok and "English required" in text
         record(name, ok, f"{len(text)} chars, mentions {expected!r}, in seen_urls={url in tb.seen_urls}")
     except Exception as exc:  # noqa: BLE001 - any exception is a failure here
         record(name, False, f"raised {exc.__class__.__name__}: {exc}")

@@ -352,8 +352,10 @@ def _assert_public_url(url: str) -> None:
 #      (benefits, about us, EEO...) starts a "boilerplate" section that lasts until the next requirements heading.
 #      Requirements keywords win when a heading has both ("Requirements and benefits").
 #   3. Boilerplate lines and any line mentioning equal opportunity / discrimination are dropped.
-#   4. Requirements lines are kept first; the remaining lines (the intro before any heading) fill what is left of the
-#      cap, in their original order. If the result still exceeds the cap it is cut with an ellipsis.
+#   4. Lines about a gate topic (_GATE_RE: language, location, schedule, degree, years) are always kept, even from
+#      dropped sections (only their matching sentences when the line is long). Then requirements lines while they
+#      fit, then the intro, cut at the first line that does not fit. Output keeps the original order; if it still
+#      exceeds the cap it is cut with an ellipsis.
 _REQUIREMENT_HEADINGS = (
     "requirement", "qualification", "requisito", "must have", "must-have", "nice to have", "nice-to-have", "deseable",
     "excluyente", "responsibilit", "responsabilidad", "what you", "you will", "you'll", "you have", "you bring", "about you",
@@ -371,6 +373,25 @@ _EEO_RE = re.compile(
     r"equal[- ]opportunity|\beeo\b|discriminat|reasonable accommodation|igualdad de oportunidades", re.IGNORECASE
 )
 _BULLETS = "-•*·–—"
+# Lines that decide the fail/flag gates (language, location, schedule, degree, years of experience) are kept even
+# when they sit in a dropped section or in an intro that does not fit; e.g. "English required" inside a closing
+# "Location / Start / Interview process" paragraph.
+_GATE_RE = re.compile(
+    r"english|ingl[eé]s|idioma|language|fluen|bilingu|biling[uü]e|french|portugu|"
+    r"location|ubicaci|relocat|reubica|visa|citizen|ciudadan|residen|work permit|permiso de trabajo|"
+    r"time ?zone|zona horaria|horario|full[- ]time|part[- ]time|on[- ]?site|presencial|h[ií]brid|hybrid|"
+    r"degree|t[ií]tulo|bachelor|licenciatura|graduad|"
+    r"years? of experience|a[nñ]os de experiencia|\d+\s*\+?\s*(?:years?|a[nñ]os)",
+    re.IGNORECASE,
+)
+
+
+def _gate_sentences(line: str) -> str:
+    """The sentences of a line that mention a gate topic (the whole line when it is short)."""
+    if len(line) <= 300:
+        return line
+    sentences = re.split(r"(?<=[.!?])\s+", line)
+    return " ".join(s for s in sentences if _GATE_RE.search(s))
 
 
 def _heading_kind(line: str) -> str | None:
@@ -406,21 +427,27 @@ def trim_posting(text: str, cap: int = MAX_POSTING_CHARS) -> str:
             continue
         if kind := _heading_kind(line):
             section = "req" if kind == "req" else "drop"
-        if section == "drop" or _EEO_RE.search(line):
+        if _EEO_RE.search(line):
+            continue
+        if _GATE_RE.search(line):
+            kept.append(("gate", _gate_sentences(line)))
+            continue
+        if section == "drop":
             continue
         kept.append((section, line))
-    required = sum(len(line) + 1 for kind, line in kept if kind == "req")
-    spare = budget - required
-    chosen: list[str] = []
-    for kind, line in kept:
-        if kind == "req":
-            chosen.append(line)
-        elif spare >= len(line) + 1:
-            chosen.append(line)
-            spare -= len(line) + 1
-        else:
-            spare = -1  # the intro is cut at the first line that does not fit
-    text_body = "\n".join(chosen)
+    # Priority: gate lines always, then requirements, then the intro; output keeps the original order.
+    spare = budget - sum(len(line) + 1 for kind, line in kept if kind == "gate")
+    chosen_idx: set[int] = {i for i, (kind, _) in enumerate(kept) if kind == "gate"}
+    for wanted in ("req", "neutral"):
+        for i, (kind, line) in enumerate(kept):
+            if kind != wanted:
+                continue
+            if spare >= len(line) + 1:
+                chosen_idx.add(i)
+                spare -= len(line) + 1
+            elif wanted == "neutral":
+                break  # the intro is cut at the first line that does not fit
+    text_body = "\n".join(line for i, (_, line) in enumerate(kept) if i in chosen_idx)
     if not text_body:
         text_body = body
     if len(text_body) > budget:
