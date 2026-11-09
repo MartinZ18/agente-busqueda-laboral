@@ -2,6 +2,7 @@
 name: analizar-oferta
 description: Compara una oferta laboral (texto pegado o URL) con el perfil del candidato y dice si encaja, qué cumple, qué no y qué la bloquea. Usar cuando el usuario pega o comparte una oferta puntual.
 argument-hint: "[texto de la oferta o URL]"
+model: sonnet
 ---
 
 # Analizar una oferta

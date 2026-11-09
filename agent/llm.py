@@ -22,7 +22,7 @@ PROVIDERS: dict[str, dict[str, str]] = {
     },
     "claude": {
         "base_url": "",
-        "model": "claude-opus-5-5",
+        "model": "claude-sonnet-5-5",
         "key_env": "ANTHROPIC_API_KEY",
     },
     "openai": {

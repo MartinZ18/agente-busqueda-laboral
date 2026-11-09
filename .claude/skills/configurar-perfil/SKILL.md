@@ -1,6 +1,7 @@
 ---
 name: configurar-perfil
 description: Carga o actualiza el perfil del candidato (CV y preferencias de búsqueda) para el agente de búsqueda laboral. Usar cuando el usuario quiere configurar su perfil, cambiar su CV o sus preferencias, o cuando get_profile dice que no hay perfil.
+model: sonnet
 ---
 
 # Configurar el perfil
