@@ -19,6 +19,7 @@ Uses only the standard library.
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import shutil
 import subprocess
@@ -54,11 +55,28 @@ def allowed_tools(chrome: bool) -> list[str]:
     return allowed + [CHROME + t for t in CHROME_TOOLS] if chrome else allowed
 
 
+def navigation_guard_settings() -> str:
+    """--settings JSON with the hook that limits Chrome navigation to the job sites.
+
+    The reading tools are approved up front, so this hook is what keeps a prompt
+    injection in a posting from sending the agent to other sites where the user is
+    signed in. Forward slashes work in both cmd and bash on Windows.
+    """
+    python = Path(sys.executable).as_posix()
+    hook = (ROOT / "hooks" / "allow_job_sites.py").as_posix()
+    return json.dumps({"hooks": {"PreToolUse": [{
+        "matcher": CHROME + "navigate",
+        "hooks": [{"type": "command", "command": f'"{python}" "{hook}"'}],
+    }]}})
+
+
 def build_command(claude: str, request: str, chrome: bool, passthrough: list[str]) -> list[str]:
     allowed = allowed_tools(chrome)
     denied = [SERVER + t for t in SERVER_TOOLS_DENIED]
+    guard: list[str] = []
     if chrome:
         denied += [CHROME + t for t in CHROME_TOOLS_DENIED]
+        guard = ["--settings", navigation_guard_settings()]
     prompt = f"/buscar-empleo {request}".strip()
     return [
         claude, prompt,
@@ -71,6 +89,7 @@ def build_command(claude: str, request: str, chrome: bool, passthrough: list[str
         "--tools", "Skill",
         "--allowedTools", ",".join(allowed),
         "--disallowedTools", ",".join(denied),
+        *guard,
         *passthrough,
     ]
 

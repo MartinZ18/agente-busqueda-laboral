@@ -26,6 +26,8 @@ from urllib.parse import parse_qs, urlparse, urlsplit
 import requests
 from bs4 import BeautifulSoup
 
+from .browser_domains import BROWSER_DOMAINS, check_browser_url  # noqa: F401  (BROWSER_DOMAINS re-exported)
+
 USER_AGENT = "job-search-agent/0.1 (+local app)"
 HTTP_TIMEOUT = 20
 MAX_RESULTS = 10
@@ -507,7 +509,6 @@ def _tool_error(exc: Exception) -> str | None:
 # Postings read in the user's own browser (Claude Code mode only)
 # --------------------------------------------------------------------------
 # The server never fetches these sites: Claude in Chrome reads them in the user's session and hands the text over.
-BROWSER_DOMAINS = ("linkedin.com", "bumeran.com.ar", "zonajobs.com.ar")
 MIN_BROWSER_TEXT_CHARS = 200
 _LINKEDIN_VIEW_ID = re.compile(r"^/jobs/view/(?:[^/]*-)?(\d+)(?:/|$)")
 
@@ -518,26 +519,7 @@ def canonical_browser_url(url: str) -> str:
     Only exact hosts or subdomains of BROWSER_DOMAINS pass. LinkedIn jobs become https://www.linkedin.com/jobs/view/<id>/;
     the other domains lose query and fragment.
     """
-    if not isinstance(url, str) or not url.strip():
-        raise ValueError("Falta la URL de la oferta.")
-    url = url.strip()
-    if any(ch.isspace() or ch == "\\" or ord(ch) < 32 for ch in url):
-        raise ValueError("La URL tiene caracteres no válidos.")
-    try:
-        parts = urlsplit(url)
-        host = (parts.hostname or "").lower().rstrip(".")
-        port = parts.port
-    except ValueError:
-        raise ValueError("La URL no es válida.") from None
-    if parts.scheme != "https":
-        raise ValueError("Solo se aceptan URLs https.")
-    if parts.username is not None or parts.password is not None or "@" in parts.netloc:
-        raise ValueError("La URL no puede llevar usuario ni contraseña.")
-    if port not in (None, 443):
-        raise ValueError("La URL no puede usar un puerto distinto del estándar.")
-    domain = next((d for d in BROWSER_DOMAINS if host == d or host.endswith("." + d)), None)
-    if domain is None:
-        raise ValueError(f"Dominio no permitido. Solo se aceptan {', '.join(BROWSER_DOMAINS)} (y sus subdominios).")
+    parts, host, domain = check_browser_url(url)
     if domain != "linkedin.com":
         return f"https://{host}{parts.path}"
     job_id = None
