@@ -1,6 +1,7 @@
 """Benchmark for the job search agent.
 
 Real run:      python bench/run_bench.py [--extra-tools a,b]
+Shipped setup: python bench/run_bench.py --launcher [--sin-chrome] [--pedido "Sí, podés usar mis sesiones abiertas en Chrome"]
 Analyze only:  python bench/run_bench.py --from-jsonl bench/runs/<run>.jsonl [--review <review.json>]
 
 Runs `/buscar-empleo` with Claude Code headless, parses the stream-json and
@@ -21,6 +22,9 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+import buscar_empleo  # noqa: E402  (the launcher shipped to users; --launcher measures it)
+
 BENCH_DIR = ROOT / "bench"
 RUNS_DIR = BENCH_DIR / "runs"
 
@@ -48,24 +52,33 @@ MIN_RELEVANCE_PCT = 80
 # --------------------------------------------------------------------------- run
 
 
-def run_claude(extra_tools: list[str], out_path: Path, clean: bool = False, model: str = "") -> None:
+def run_claude(extra_tools: list[str], out_path: Path, clean: bool = False, model: str = "",
+               launcher: bool = False, request: str = "", chrome: bool = True) -> None:
     claude = shutil.which("claude")
     if claude is None:
         sys.exit("No se encontró el ejecutable `claude` en el PATH.")
-    allowed = ",".join(ALLOWED_TOOLS + extra_tools)
-    cmd = [
-        claude, "-p", "/buscar-empleo",
-        "--mcp-config", ".mcp.json", "--strict-mcp-config",
-        "--allowedTools", allowed,
-        "--output-format", "stream-json", "--verbose",
-    ]
-    if clean:
-        # Load only this project's settings, like a fresh install without the developer's
-        # user-level plugins and settings.
-        cmd += ["--setting-sources", "project,local"]
-    if model:
-        cmd += ["--model", model]
     env = {k: v for k, v in os.environ.items() if k != "ANTHROPIC_API_KEY"}
+    if launcher:
+        # Exactly what buscar_empleo.py runs for users, in print mode.
+        cmd = buscar_empleo.build_command(
+            claude, request, chrome=chrome,
+            passthrough=["-p", "--output-format", "stream-json", "--verbose"],
+        )
+        env["ENABLE_TOOL_SEARCH"] = "false"
+    else:
+        allowed = ",".join(ALLOWED_TOOLS + extra_tools)
+        cmd = [
+            claude, "-p", f"/buscar-empleo {request}".strip(),
+            "--mcp-config", ".mcp.json", "--strict-mcp-config",
+            "--allowedTools", allowed,
+            "--output-format", "stream-json", "--verbose",
+        ]
+        if clean:
+            # Load only this project's settings, like a fresh install without the developer's
+            # user-level plugins and settings.
+            cmd += ["--setting-sources", "project,local"]
+        if model:
+            cmd += ["--model", model]
     out_path.parent.mkdir(parents=True, exist_ok=True)
     try:
         proc = subprocess.run(
@@ -404,10 +417,20 @@ def main() -> None:
     ap.add_argument("--extra-tools", default="", help="Herramientas extra permitidas, separadas por coma.")
     ap.add_argument("--clean", action="store_true", help="Cargar solo la configuración del proyecto (como una instalación nueva).")
     ap.add_argument("--model", default="", help="Modelo para la corrida (por defecto, el de Claude Code).")
+    ap.add_argument("--launcher", action="store_true",
+                    help="Correr con la configuración de buscar_empleo.py (lo que se entrega a los usuarios).")
+    ap.add_argument("--sin-chrome", action="store_true", help="Con --launcher: sin Chrome.")
+    ap.add_argument("--pedido", default="", help="Texto que va después de /buscar-empleo (por ejemplo, el consentimiento de Chrome).")
     args = ap.parse_args()
+    if args.launcher and (args.clean or args.model):
+        ap.error("--launcher ya fija el modelo y la configuración; no se combina con --clean ni --model")
+    if args.sin_chrome and not args.launcher:
+        ap.error("--sin-chrome requiere --launcher")
     extra = [t.strip() for t in args.extra_tools.split(",") if t.strip()]
     # Extra tools given without the MCP prefix are the ones this server exposes.
     extra = [t if t.startswith(("mcp__", "Skill")) or t[0].isupper() else MCP_PREFIX + t for t in extra]
+    if args.launcher:
+        extra += buscar_empleo.allowed_tools(chrome=not args.sin_chrome)
 
     if args.from_jsonl:
         analyze(args.from_jsonl.resolve(), args.review, extra)
@@ -415,7 +438,8 @@ def main() -> None:
     if args.review:
         ap.error("--review requiere --from-jsonl")
     jsonl = RUNS_DIR / f"{dt.datetime.now():%Y-%m-%d-%H%M%S}.jsonl"
-    run_claude(extra, jsonl, clean=args.clean, model=args.model)
+    run_claude(extra, jsonl, clean=args.clean, model=args.model, launcher=args.launcher,
+               request=args.pedido, chrome=not args.sin_chrome)
     analyze(jsonl, None, extra)
 
 
