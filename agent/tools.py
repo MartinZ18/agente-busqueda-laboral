@@ -704,8 +704,10 @@ class Toolbox:
         items = [item for card in cards if (item := self._computrabajo_card(card)) is not None]
         if not items:
             raise SourceParseError(COMPUTRABAJO_PARSE_ERROR)
-        # The site's search also matches descriptions; keep offers whose title fits the query.
+        # The site's search also matches descriptions; keep offers whose title fits the query. Local listings rarely
+        # name the stack in the title ("Programador C/C++" for "programador backend"), so a development role also fits.
         _, terms = _query_keywords(query)
+        terms = list(dict.fromkeys([*terms, *GENERIC_ROLE_SYNONYMS]))
         items = [i for i in items if _matches_terms(i["title"], terms)]
         if province_slug:
             # The page mixes nationwide remote offers with local ones; show the candidate's province first (stable sort).
