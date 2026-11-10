@@ -24,7 +24,7 @@ Pedido adicional del usuario (puede estar vacío): $ARGUMENTS
 ## Reglas
 
 - Usá solo las herramientas del servidor `busqueda-laboral` para buscar y leer ofertas. No uses búsqueda web ni otras herramientas para esto. La única excepción es Claude in Chrome (`mcp__claude-in-chrome__*`), solo si el usuario dijo que sí de forma explícita y solo en LinkedIn, Bumeran y ZonaJobs.
-- No inventes datos de las ofertas: usá solo lo que devolvieron las herramientas. Cada recomendación lleva la URL real.
+- No inventes datos de las ofertas: usá solo lo que devolvieron las herramientas. Cada recomendada y cada descartada lleva la URL real de la oferta, nunca la de una página de resultados.
 - Señalá los requisitos que el candidato no cumple, aunque la recomiendes, con su compuerta fail o flag.
 - Una oferta va en recomendadas o en descartadas, nunca en las dos.
 - No postules, no envíes el CV, no completes formularios ni escribas a empresas. Eso lo decide el usuario.

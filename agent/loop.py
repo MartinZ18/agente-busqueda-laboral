@@ -109,7 +109,15 @@ def _validate_submission(args: dict[str, Any], seen_urls: set[str]) -> str | Non
             return "score debe ser un entero."
         if (gate_error := _validate_gates(rec)) is not None:
             return gate_error
-    discarded_urls = {d.get("url") for d in args["discarded"] if isinstance(d, dict)}
+    for disc in args["discarded"]:
+        if not isinstance(disc, dict) or not isinstance(disc.get("url"), str) or not disc["url"].strip():
+            return "Cada descartada necesita la url de la oferta."
+        if disc["url"] not in seen_urls:
+            return (
+                f"La URL descartada {disc['url']} no fue devuelta por una búsqueda. "
+                "Usá la URL de la oferta, no la de una página de resultados, y no inventes URLs."
+            )
+    discarded_urls = {d["url"] for d in args["discarded"]}
     both = sorted(discarded_urls & {r["url"] for r in args["recommended"]})
     if both:
         return f"Estas ofertas aparecen recomendadas y descartadas a la vez: {both}. Decidí una sola lista para cada una."

@@ -143,6 +143,24 @@ try:
     after = srv.save_results([rec("https://www.linkedin.com/jobs/view/5550001/")], [])
     record("never-registered LinkedIn URL is rejected", not saved(after), after[:90])
 
+    # --- discarded postings follow the same URL rule as recommended ones -----------------------
+    # A saved report resets the round, so each case starts from its own fresh, registered round.
+    results_page = "https://www.linkedin.com/jobs/search/?keywords=python&location=Argentina"
+    bad_discards = {
+        "search results page": disc(results_page),
+        "never-returned URL": disc("https://www.linkedin.com/jobs/view/5550002/"),
+        "empty url": disc(""),
+        "no url key": {"title": "Sin URL", "reason": "no encaja"},
+    }
+    for label, bad in bad_discards.items():
+        fresh_round()
+        reg(GOOD1)
+        after = srv.save_results([rec(CANON1)], [bad])
+        record(f"discarded with {label} is rejected", not saved(after) and "descart" in after.lower(), after[:110])
+        # The same round still saves once the discarded entry is fixed: the rejection did not burn it.
+        fixed = srv.save_results([rec(CANON1)], [])
+        record(f"round still saves after rejecting {label}", saved(fixed), fixed[:80])
+
     # --- allowed non-LinkedIn domains and subdomains -----------------------------------------
     fresh_round()
     o = reg("https://www.bumeran.com.ar/empleos/dev-python-1117.html?utm=x#frag")
