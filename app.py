@@ -34,13 +34,15 @@ with st.sidebar:
     provider = st.selectbox("Proveedor", list(PROVIDERS), index=0)
     key_env = PROVIDERS[provider]["key_env"]
     env_key = os.getenv(key_env, "") if key_env else ""
-    api_key = st.text_input(
+    # The key from .env stays on the server: pre-filling the field would ship it to every browser.
+    typed_key = st.text_input(
         "API key",
-        value=env_key,
         type="password",
-        help="Se usa solo en esta sesión. No se guarda en ningún archivo.",
+        placeholder="Usando la key de .env" if env_key else "",
+        help="Se usa solo en esta sesión. No se guarda en ningún archivo. Vacío = la key de .env.",
         disabled=provider == "ollama",
     )
+    api_key = typed_key or env_key
     model = st.text_input("Modelo", value=PROVIDERS[provider]["model"])
     max_turns = st.slider("Límite de turnos del agente", 4, 20, 12)
     st.caption("El agente solo busca y lee ofertas. Nunca postula ni envía tu CV.")
