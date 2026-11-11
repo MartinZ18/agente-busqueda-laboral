@@ -123,6 +123,29 @@ python -m evals.run_evals --provider claude
 
 Cada vez que encuentres un aviso real que el agente evalúa mal, agregalo a `cases.json`.
 
+## Resultados medidos
+
+`bench/run_bench.py` corre una búsqueda completa y escribe un scorecard en `bench/`. La relevancia es el porcentaje de ofertas entregadas que una revisión manual consideró acordes al perfil. Estas son todas las corridas con relevancia juzgada, incluidas las que no llegaron al umbral de 80 %:
+
+| Corrida | Relevancia | Costo |
+|---|---|---|
+| 2026-11-08 baseline | 31 % (15/49) | US$ 0,99 |
+| 2026-11-08 22:24 | 58 % (26/45) | US$ 0,79 |
+| 2026-11-08 22:31 | 71 % (24/34) | US$ 0,30 |
+| 2026-11-08 22:39 | 80 % (20/25) | US$ 0,65 |
+| 2026-11-08 22:43 | 79 % (19/24) | US$ 0,30 |
+| 2026-11-08 22:48 | 84 % (27/32) | US$ 0,32 |
+| 2026-11-08 22:50 | 84 % (16/19) | US$ 0,34 |
+| 2026-11-08 22:52 | 76 % (35/46) | US$ 0,33 |
+| 2026-11-09 13:43 | 79 % (31/39) | US$ 0,32 |
+| 2026-11-09 13:54 | 82 % (31/38) | US$ 0,35 |
+| 2026-11-09 13:55 | 86 % (36/42) | US$ 0,35 |
+| 2026-11-09 13:56 | 82 % (32/39) | US$ 0,33 |
+
+URLs inventadas: 0 en 22 de los 23 scorecards. La excepción es una corrida de prueba con Chrome (`scorecard-2026-11-09-132009-chrome-sonnet-min.md`), que entregó una URL de resultados de búsqueda de LinkedIn en lugar de un aviso. Después de esa corrida el servidor pasó a rechazar el informe si alguna URL, recomendada o descartada, no salió de una búsqueda o del navegador.
+
+Lo que estos números no prueban: son pocas corridas, con un solo perfil y con la relevancia juzgada a mano. El costo es el de Claude Code con Sonnet; por API directa no está medido.
+
 ## Próximos pasos
 
 - Más fuentes con API pública.
