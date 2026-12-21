@@ -145,8 +145,10 @@ def _with_location_defaults(search: dict[str, Any]) -> dict[str, Any]:
 def search_jobs(query: str, source: str, country: str = "", limit: int = 8, province: str = "") -> str:
     """Busca ofertas laborales actuales en bolsas de empleo públicas.
     source: himalayas (remoto global, filtra por país, la más útil), getonboard (tecnología en Latinoamérica),
-    jobicy (remoto global, filtra por país), remoteok (remoto global, en inglés) o
-    computrabajo (ofertas locales de Argentina: presenciales, híbridas y remotas, en la provincia del candidato).
+    jobicy (remoto global, filtra por país), remoteok (remoto global, en inglés),
+    computrabajo (ofertas locales de Argentina: presenciales, híbridas y remotas, en la provincia del candidato) o
+    computrabajo_latam (avisos 100% remotos de México, Colombia, Chile, Perú, Ecuador y Uruguay, casi todos en español).
+    "idioma_aviso" dice en qué idioma está escrito el aviso (es/en), cuando se puede saber.
     country: país del candidato en inglés, por ejemplo 'Argentina'.
     province: solo para computrabajo, la provincia del candidato (de la ubicación del perfil, por ejemplo 'Mendoza' en
     'Argentina (Mendoza)'); vacío busca en todo el país."""
@@ -179,7 +181,7 @@ def read_external_posting(url: str) -> str:
 def search_many(searches: list[dict[str, Any]]) -> str:
     """Hace hasta 8 búsquedas en paralelo en una sola llamada y devuelve los resultados juntos, sin URLs repetidas y con la fuente de cada uno.
     searches: [{query, source, country?, province?, limit?}] con los mismos significados que en search_jobs
-    (source: himalayas, getonboard, jobicy, remoteok o computrabajo; province solo para computrabajo).
+    (source: himalayas, getonboard, jobicy, remoteok, computrabajo o computrabajo_latam; province solo para computrabajo).
     Si una búsqueda falla, su error aparece en "errores" y las demás siguen. Cada búsqueda cuenta como una llamada del límite
     de la ronda: si no alcanzan, se hacen las primeras y el resto aparece en "omitidas".
     "ya_vista" marca ofertas de corridas anteriores (con su fecha y si fueron recomendadas o descartadas)."""

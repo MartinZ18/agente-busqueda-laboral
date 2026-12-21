@@ -19,6 +19,7 @@ import unicodedata
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from html import unescape
+from itertools import zip_longest
 from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import parse_qs, urljoin, urlparse, urlsplit
@@ -35,13 +36,23 @@ MAX_POSTING_CHARS = 2_500  # per posting, after trimming (see trim_posting)
 MAX_RAW_POSTING_CHARS = 60_000  # generic pages are cut before trimming so a huge page stays cheap
 MAX_SEARCHES_PER_CALL = 8
 MAX_URLS_PER_CALL = 6
-SOURCES = ("himalayas", "getonboard", "jobicy", "remoteok", "computrabajo")
+SOURCES = ("himalayas", "getonboard", "jobicy", "remoteok", "computrabajo", "computrabajo_latam")
 
 # Computrabajo (Argentina) serves public server-rendered listing pages. Its robots.txt (read 2026-11-08, "User-agent: *")
 # allows /trabajo-de-* listings and offer detail pages, and disallows the patterns below; we never request them.
 # The site answers 403 to the plain USER_AGENT above and to a bare "Mozilla/5.0", but 200 once the UA looks like a
 # browser, so computrabajo requests use COMPUTRABAJO_USER_AGENT (the smallest change that works).
 COMPUTRABAJO_BASE = "https://ar.computrabajo.com"
+# Sister sites with the same markup and the same robots.txt (read 2026-12-21). computrabajo_latam asks each one once per search.
+COMPUTRABAJO_LATAM_SITES = {
+    "México": "https://mx.computrabajo.com",
+    "Colombia": "https://co.computrabajo.com",
+    "Chile": "https://cl.computrabajo.com",
+    "Perú": "https://pe.computrabajo.com",
+    "Ecuador": "https://ec.computrabajo.com",
+    "Uruguay": "https://uy.computrabajo.com",
+}
+COMPUTRABAJO_HOSTS = frozenset(urlsplit(u).hostname for u in (COMPUTRABAJO_BASE, *COMPUTRABAJO_LATAM_SITES.values()))
 COMPUTRABAJO_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) job-search-agent/0.1"
 COMPUTRABAJO_DISALLOWED = (
     "/hojas-de-vida/*", "/curriculums/*", "/Ajax/*", "/_services/*", "/go/*",
@@ -82,7 +93,9 @@ _FUNCTION_SPECS: list[dict[str, Any]] = [
                 "getonboard: tecnología en Latinoamérica, en español. "
                 "jobicy: remoto global, filtra por país. remoteok: remoto global, en inglés. "
                 "computrabajo: ofertas locales de Argentina (presenciales, híbridas y remotas) en la provincia del candidato; "
-                "usala con 'province'."
+                "usala con 'province'. "
+                "computrabajo_latam: avisos 100% remotos, casi todos en español, publicados en México, Colombia, Chile, Perú, "
+                "Ecuador y Uruguay (los seis en una sola búsqueda)."
             ),
             "parameters": {
                 "type": "object",
@@ -336,15 +349,33 @@ def _computrabajo_allowed(url: str) -> bool:
     return not any(r.match(target) for r in _COMPUTRABAJO_DISALLOWED_RE)
 
 
-def _canonical_computrabajo_url(href: str) -> str:
-    """Absolute offer URL without query string or fragment."""
-    parts = urlsplit(href if href.startswith("http") else COMPUTRABAJO_BASE + href)
+def _canonical_computrabajo_url(href: str, base: str = COMPUTRABAJO_BASE) -> str:
+    """Absolute offer URL without query string or fragment. `base` is the country site the link was found on."""
+    parts = urlsplit(href if href.startswith("http") else base + href)
     return f"{parts.scheme}://{parts.netloc}{parts.path}"
 
 
 def _is_computrabajo_offer(url: str) -> bool:
     parts = urlsplit(url)
-    return (parts.hostname or "").lower() == "ar.computrabajo.com" and parts.path.startswith(COMPUTRABAJO_OFFER_PATH)
+    return (parts.hostname or "").lower() in COMPUTRABAJO_HOSTS and parts.path.startswith(COMPUTRABAJO_OFFER_PATH)
+
+
+_ES_WORDS = frozenset(
+    "el los las del una que para con por en y se su sus como más experiencia trabajo buscamos conocimientos empresa equipo".split()
+)
+_EN_WORDS = frozenset(
+    "the of and to for with you your our we are is will this that experience work team from as on".split()
+)
+MIN_LANGUAGE_HITS = 8  # fewer common words than this is too little text to tell (listing cards carry only a title)
+
+
+def posting_language(text: str) -> str | None:
+    """'es' or 'en' by counting common words; None when the text is too short or mixed. Language of the ad, not of the job."""
+    words = re.findall(r"[a-záéíóúñü]+", (text or "").lower())
+    es, en = sum(w in _ES_WORDS for w in words), sum(w in _EN_WORDS for w in words)
+    if es + en < MIN_LANGUAGE_HITS:
+        return None
+    return "es" if es >= 2 * en else "en" if en >= 2 * es else None
 
 
 class SourceParseError(Exception):
@@ -747,8 +778,12 @@ class Toolbox:
             jobs = self._remoteok(query, limit, country)
         elif source == "computrabajo":
             jobs = self._computrabajo(query, limit, (province or "").strip())
+        elif source == "computrabajo_latam":
+            jobs = self._computrabajo_latam(query, limit)
         else:
             raise ValueError(f"Fuente desconocida: {source}. Usá una de {SOURCES}.")
+        for job in jobs:
+            job["idioma_aviso"] = posting_language(self.postings.get(job["url"], ""))
         with self._lock:
             self.seen_urls.update(j["url"] for j in jobs)
         return jobs
@@ -775,31 +810,64 @@ class Toolbox:
         path = f"/trabajo-de-{query_slug}"
         if province_slug := _slugify(province):
             path += f"-en-{province_slug}"
-        soup = BeautifulSoup(self._get_html(COMPUTRABAJO_BASE + path), "html.parser")
+        items = self._computrabajo_listing(COMPUTRABAJO_BASE, path, query)
+        if province_slug:
+            # The page mixes nationwide remote offers with local ones; show the candidate's province first (stable sort).
+            items.sort(key=lambda i: province_slug not in _slugify(i["location"]))
+        return items[:limit]
+
+    def _computrabajo_latam(self, query: str, limit: int) -> list[dict[str, Any]]:
+        """Fully remote offers of the sister sites, one request each, taking turns so no country fills the list.
+
+        A site that fails is skipped; only when all of them fail does the search fail.
+        """
+        query_slug = _slugify(query)
+        if not query_slug:
+            raise ValueError("Falta la consulta de búsqueda.")
+        path = f"/trabajo-de-{query_slug}" + ("" if "remoto" in query_slug.split("-") else "-remoto")
+
+        def one(site: tuple[str, str]) -> list[dict[str, Any]] | Exception:
+            country, base = site
+            try:
+                items = self._computrabajo_listing(base, path, query)
+            except (requests.RequestException, SourceParseError) as exc:
+                return exc
+            # "Presencial y remoto" is hybrid: useless from another country.
+            items = [i for i in items if _norm(i["remote"]) == "remoto"]
+            for item in items:
+                item["location"] = f"{country} ({item['location']})"
+            return items
+
+        with ThreadPoolExecutor(max_workers=len(COMPUTRABAJO_LATAM_SITES)) as pool:
+            outcomes = list(pool.map(one, COMPUTRABAJO_LATAM_SITES.items()))
+        if all(isinstance(o, Exception) for o in outcomes):
+            raise outcomes[0]
+        lists = [o for o in outcomes if not isinstance(o, Exception)]
+        return [item for turn in zip_longest(*lists) for item in turn if item is not None][:limit]
+
+    def _computrabajo_listing(self, base: str, path: str, query: str) -> list[dict[str, Any]]:
+        """Offers of one listing page whose title fits the query."""
+        soup = BeautifulSoup(self._get_html(base + path), "html.parser")
         cards = soup.select("article.box_offer")
         if not cards:
             if COMPUTRABAJO_NO_RESULTS_MARKER in _norm(soup.get_text(" ")):
                 return []
             raise SourceParseError(COMPUTRABAJO_PARSE_ERROR)
-        items = [item for card in cards if (item := self._computrabajo_card(card)) is not None]
+        items = [item for card in cards if (item := self._computrabajo_card(card, base)) is not None]
         if not items:
             raise SourceParseError(COMPUTRABAJO_PARSE_ERROR)
         # The site's search also matches descriptions; keep offers whose title fits the query. Local listings rarely
         # name the stack in the title ("Programador C/C++" for "programador backend"), so a development role also fits.
         _, terms = _query_keywords(query)
         terms = list(dict.fromkeys([*terms, *GENERIC_ROLE_SYNONYMS]))
-        items = [i for i in items if _matches_terms(i["title"], terms)]
-        if province_slug:
-            # The page mixes nationwide remote offers with local ones; show the candidate's province first (stable sort).
-            items.sort(key=lambda i: province_slug not in _slugify(i["location"]))
-        return items[:limit]
+        return [i for i in items if _matches_terms(i["title"], terms)]
 
-    def _computrabajo_card(self, card: Any) -> dict[str, Any] | None:
+    def _computrabajo_card(self, card: Any, base: str = COMPUTRABAJO_BASE) -> dict[str, Any] | None:
         link = card.select_one("h2 a[href]")
         title = link.get_text(" ", strip=True) if link else ""
         if not title:
             return None
-        url = _canonical_computrabajo_url(link["href"])
+        url = _canonical_computrabajo_url(link["href"], base)
         if not _is_computrabajo_offer(url):
             return None
         company_el = card.select_one("a[offer-grid-article-company-url]")

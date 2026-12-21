@@ -213,6 +213,45 @@ def check_computrabajo_unknown() -> None:
         record(name, False, f"raised {exc.__class__.__name__}: {exc}")
 
 
+def check_computrabajo_latam() -> None:
+    name = "computrabajo_latam: only fully remote offers, from 2+ countries, whose detail page can be read"
+    tb = recording_toolbox()
+    items = tb.search_jobs("desarrollador junior", "computrabajo_latam", limit=10) + tb.search_jobs("python", "computrabajo_latam", limit=10)
+    if not items:
+        return no_data(name)
+    all_items.extend(items)
+    hosts = {urlsplit(i["url"]).hostname for i in items}
+    hybrid = [i["title"] for i in items if i["remote"].strip().lower() != "remoto"]
+    text = tb.read_posting(items[0]["url"])
+    record(name, len(hosts) >= 2 and "ar.computrabajo.com" not in hosts and not hybrid and len(text) > 300 and items[0]["url"] in tb.details,
+           f"{len(items)} items, hosts {sorted(hosts)}, not fully remote: {hybrid}, read {len(text)} chars")
+
+
+def check_computrabajo_latam_partial_failure() -> None:
+    """One country down must not lose the others; all of them down must be reported, not returned as 'no results'."""
+    def broken(only: str | None):
+        def http_get(url: str, **kwargs):
+            if only is None or only in url:
+                raise requests.ConnectionError("down")
+            return requests.get(url, **kwargs)
+        return http_get
+    items = Toolbox(http_get=broken("mx.")).search_jobs("desarrollador", "computrabajo_latam")
+    out = Toolbox(http_get=broken(None)).search_many([{"query": "python", "source": "computrabajo_latam"}])
+    record("computrabajo_latam: survives one country down, reports all down",
+           bool(items) and not any("//mx." in i["url"] for i in items) and len(out["errores"]) == 1 and not out["resultados"],
+           f"{len(items)} items without mx, errors: {out['errores']}")
+
+
+def check_language_tag() -> None:
+    spanish = search("desarrollador", "himalayas", "Argentina")
+    english = search("junior developer", "jobicy", "Argentina")
+    if not spanish or not english:
+        return no_data("idioma_aviso")
+    es, en = [i["idioma_aviso"] for i in spanish], [i["idioma_aviso"] for i in english]
+    record("idioma_aviso: 'desarrollador' ads read as es, jobicy ads as en",
+           es.count("es") >= 0.8 * len(es) and en.count("en") >= 0.8 * len(en), f"es {es} / en {en}")
+
+
 def check_computrabajo_robots() -> None:
     name = "computrabajo robots: no requested URL matches a disallowed pattern"
     if not requested_urls:
@@ -239,6 +278,9 @@ def main() -> int:
     check_computrabajo_nationwide()
     check_computrabajo_read(tb)
     check_computrabajo_unknown()
+    check_computrabajo_latam()
+    check_computrabajo_latam_partial_failure()
+    check_language_tag()
     check_computrabajo_robots()
     check_mojibake()
     print(f"\n{len(passed)} passed, {len(failed)} failed, {len(warnings)} SIN DATOS warnings")

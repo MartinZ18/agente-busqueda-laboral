@@ -89,6 +89,7 @@ Solo APIs públicas de bolsas de empleo y listados públicos que su robots.txt p
 | [Jobicy](https://jobicy.com) | Remoto global; filtra por país |
 | [Remote OK](https://remoteok.com) | Remoto global, en inglés |
 | [Computrabajo](https://ar.computrabajo.com) | Ofertas locales de Argentina (presenciales, híbridas y remotas) en la provincia del candidato; un pedido por búsqueda al listado público |
+| Computrabajo LATAM (`computrabajo_latam`) | Avisos 100 % remotos de México, Colombia, Chile, Perú, Ecuador y Uruguay, casi todos en español; un pedido por país y por búsqueda |
 
 Cada resultado enlaza al aviso original en su fuente. Remotive se descartó: su API pública devuelve siempre los mismos avisos e ignora los filtros (verificado en noviembre de 2026).
 
